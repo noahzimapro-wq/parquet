@@ -98,6 +98,7 @@ HEADERS = {"User-Agent": "parquet-bot (+https://github.com/noahzimapro-wq/parque
 HL = 'https://nba.highlightly.net'
 KEY = os.environ.get('HIGHLIGHTLY_KEY', '').strip()
 DAILY_CAP, RESERVE, BACKFILL_DAYS = 92, 30, 14
+SEASON_KEEP_DAYS = 330  # les box scores de toute la saison sont gardés pour les moyennes
 EN = {"Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN", "Charlotte Hornets": "CHA", "Chicago Bulls": "CHI",
       "Cleveland Cavaliers": "CLE", "Detroit Pistons": "DET", "Indiana Pacers": "IND", "Miami Heat": "MIA", "Milwaukee Bucks": "MIL",
       "New York Knicks": "NYK", "Orlando Magic": "ORL", "Philadelphia 76ers": "PHI", "Toronto Raptors": "TOR", "Washington Wizards": "WAS",
@@ -175,7 +176,7 @@ def parse_match(m):
     elif stat == 2: txt = (f"{per}{'er' if per == 1 else 'e'} QT" if per and per <= 4 else (f'Prolongation {per - 4}' if per > 4 else 'En cours'))
     else: txt = ''
     t = P(m['date'].replace('.000Z', 'Z'))
-    return {'eid': str(m.get('id')), 't': iso(t), 'h': h, 'a': a, 'stat': stat,
+    return {'eid': str(m.get('id')), 't': iso(t), 'h': h, 'a': a, 'stat': stat, 'season': m.get('season'),
             'hs': total(sc.get('homeTeam')), 'as': total(sc.get('awayTeam')), 'txt': txt}
 
 
@@ -241,14 +242,41 @@ def main():
     for n in range(2, BACKFILL_DAYS + 1):
         if D(-n) not in dates and quota.left() > RESERVE + 10: fetch_date(D(-n))
 
-    # box scores des matchs terminés, du plus récent au plus ancien
+    # 5) liste complète des matchs de la saison (une fois, en ~13 requêtes, reprise si le quota manque)
+    seas = next((m.get('season') for n in (0, 1, -1) for m in (dates.get(D(n)) or {}).get('m', []) if m.get('season')), None)
+    sl = cache.setdefault('_season', {})
+    if seas and sl.get('s') != seas: sl.clear(); sl.update({'s': seas, 'off': 0, 'done': False})
+    while seas and not sl.get('done') and quota.left() > RESERVE + 10:
+        j = hl(f'/matches?league=NBA&season={seas}&limit=100&offset={sl["off"]}', quota)
+        if j is None: break
+        data = j.get('data') or []
+        for x in (parse_match(m) for m in data):
+            if not x: continue
+            d = (P(x['t']) - dt.timedelta(hours=5)).date().isoformat()
+            if d in dates and d >= D(-BACKFILL_DAYS): continue
+            ent = dates.setdefault(d, {'at': iso(now), 'm': []})
+            if not any(y['eid'] == x['eid'] for y in ent['m']): ent['m'].append(x)
+        tot = ((j.get('pagination') or {}).get('totalCount')) or 0
+        sl['off'] += len(data)
+        print(f'  saison {seas} : {sl["off"]}/{tot} matchs lus')
+        if not data or sl['off'] >= tot: sl['done'] = True; sl['at'] = iso(now)
+
+    # box scores des matchs terminés, du plus récent au plus ancien, sans entamer ce qu'il faut pour ce soir
     allm = {m['eid']: m for d in dates.values() for m in d['m']}
+    end_day = now.replace(hour=23, minute=59, second=0)
+    tonight = [m for m in allm.values() if m['stat'] in (1, 2) and P(m['t']) - dt.timedelta(minutes=20) <= end_day and P(m['t']) + dt.timedelta(hours=4) >= now]
+    if tonight:
+        w0 = max(now, min(P(m['t']) for m in tonight) - dt.timedelta(minutes=20))
+        w1 = min(end_day, max(P(m['t']) for m in tonight) + dt.timedelta(hours=4))
+        live_runs = max(0, int((w1 - w0).total_seconds() // 1800) + 1)
+    else:
+        live_runs = 0
+    dyn_reserve = live_runs + 4 + (2 if age(D(1)) > 3 * 3600 else 0)
     todo = sorted([m for m in allm.values() if m['stat'] == 3 and not (cache.get(m['eid']) or {}).get('box')],
                   key=lambda m: m['t'], reverse=True)
     got = 0
     for m in todo:
-        reserve = RESERVE if any(live_window(D(n)) for n in (0,)) else 10
-        if quota.left() <= reserve: break
+        if quota.left() <= dyn_reserve: break
         j = hl(f'/box-score/{m["eid"]}', quota)
         if j is None: continue
         box = parse_box(j, m['h'], m['a'])
@@ -256,12 +284,12 @@ def main():
             cache[m['eid']] = {'t': m['t'], 'h': m['h'], 'a': m['a'], 'hs': m['hs'], 'as': m['as'], 'box': box}
             got += 1
         time.sleep(1)
-    print(f'{got} box scores lus, {len(todo) - got} encore à récupérer, requêtes du jour : {quota.q["used"]}/{DAILY_CAP}')
+    print(f'{got} box scores lus, {len(todo) - got} encore à récupérer, réserve gardée : {dyn_reserve}, requêtes du jour : {quota.q["used"]}/{DAILY_CAP}')
 
     # programme
     sched = []
     for m in sorted(allm.values(), key=lambda m: m['t']):
-        if m['stat'] not in (1, 2) or P(m['t']) < now - dt.timedelta(hours=6): continue
+        if m['stat'] not in (1, 2) or P(m['t']) < now - dt.timedelta(hours=6) or P(m['t']) > now + dt.timedelta(days=DAYS_AHEAD): continue
         x = {'id': gid(P(m['t']), m['h'], m['a']), 't': m['t'], 'h': m['h'], 'a': m['a'], 'st': 'in' if m['stat'] == 2 else 'pre'}
         if m['stat'] == 2: x['live'] = {'hs': m['hs'], 'as': m['as'], 'txt': m['txt'] or 'En cours'}
         prev = next((g for g in old.get('schedule', []) if g.get('id') == x['id']), None)
@@ -269,7 +297,7 @@ def main():
             for k in ('wp', 'inj', 'note'):
                 if prev.get(k): x[k] = prev[k]
         sched.append(x)
-    seen_nights = {night(P(m['t'])) for m in allm.values()}
+    seen_nights = {night(P(m['t'])) for m in allm.values() if P(m['t']) >= now - dt.timedelta(days=KEEP_DAYS)}
     for g in old.get('schedule', []):  # matchs à venir pas encore relus
         if night(P(g['t'])) not in seen_nights and P(g['t']) > now - dt.timedelta(hours=3): sched.append(g)
     sched.sort(key=lambda g: g['t'])
@@ -277,7 +305,7 @@ def main():
     # résultats : matchs lus + anciens résultats des nuits pas encore relues
     limit = now - dt.timedelta(days=KEEP_DAYS)
     results = [{'t': m['t'], 'h': m['h'], 'a': m['a'], 'hs': m['hs'], 'as': m['as'], 'id': gid(P(m['t']), m['h'], m['a'])}
-               for m in allm.values() if m['stat'] == 3]
+               for m in allm.values() if m['stat'] == 3 and P(m['t']) >= limit]
     have = {r['id'] for r in results}
     for r in old.get('results', []):
         if r['id'] not in have and night(P(r['t'])) not in seen_nights and P(r['t']) >= limit: results.append(r)
@@ -303,9 +331,19 @@ def main():
             teams[k]['dr'] = i + 1
 
     # fiches joueurs : box scores lus + anciennes fiches pour les nuits plus anciennes
-    for k in [k for k, v in cache.items() if not k.startswith('_') and P(v['t']) < limit]: cache.pop(k)
-    for d in [d for d in dates if d < (et_today - dt.timedelta(days=KEEP_DAYS)).isoformat()]: dates.pop(d)
+    far = now - dt.timedelta(days=SEASON_KEEP_DAYS)
+    for k in [k for k, v in cache.items() if not k.startswith('_') and P(v['t']) < far]: cache.pop(k)
+    for d in [d for d in dates if d < (et_today - dt.timedelta(days=SEASON_KEEP_DAYS)).isoformat()]: dates.pop(d)
     boxed = [v for k, v in cache.items() if not k.startswith('_')]
+    fin = sorted([m for m in allm.values() if m['stat'] == 3], key=lambda m: m['t'], reverse=True)
+    reg = set()
+    for k in TEAMS:
+        n = sum(base['wl'].get(k, [0, 0]))
+        mine = [m for m in fin if k in (m['h'], m['a'])]
+        reg.update(m['eid'] for m in mine if m['t'] >= base['at'])
+        reg.update(m['eid'] for m in [m for m in mine if m['t'] < base['at']][:n])
+    regkey = {(allm[e]['t'][:10], allm[e]['h'], allm[e]['a']) for e in reg}
+    tot = {}
     prevp = {p.get('s'): p for p in load(os.path.join(DATA, 'players.json'), []) if isinstance(p, dict)}
     players = {}
     for g in sorted(boxed, key=lambda g: g['t'], reverse=True):
@@ -313,11 +351,15 @@ def main():
             opp = g['a'] if side == g['h'] else g['h']
             home = 1 if side == g['h'] else 0
             us, them = (g['hs'], g['as']) if home else (g['as'], g['hs'])
+            isreg = (g['t'][:10], g['h'], g['a']) in regkey
             for r in rows:
                 name, s_, ps, m, pts, reb, ast, stl, blk, tov, fg3 = r
                 p = players.setdefault(s_, {'s': s_, 'n': name, 't': side, 'p': (prevp.get(s_) or {}).get('p', ''), 'g': []})
                 if len(p['g']) < 15:
                     p['g'].append([g['t'], side, opp, home, m, pts, reb, ast, stl, blk, tov, fg3, 1 if us > them else 0, f'{us}-{them}'])
+                if isreg:
+                    t_ = tot.setdefault(s_, [0] * 9)
+                    for i, v in enumerate((1, m, pts, reb, ast, stl, blk, tov, fg3)): t_[i] += v
     boxed_nights = {night(P(g['t'])) + '|' + side for g in boxed for side in g['box']}
     for s_, p in prevp.items():
         olds = [x for x in p.get('g', []) if night(P(x[0])) + '|' + x[1] not in boxed_nights and P(x[0]) >= limit]
@@ -326,7 +368,14 @@ def main():
         q['g'] = sorted(q['g'] + olds, key=lambda x: x[0], reverse=True)[:15]
         q['t'] = q['g'][0][1]
 
-    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'Highlightly'}
+    for s_, t_ in tot.items():
+        if s_ in players:
+            n = t_[0]
+            players[s_]['sa'] = dict(zip(('gp', 'min', 'pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'fg3'),
+                                         [n] + [round(v / n, 1) for v in t_[1:]]))
+    reg_done = sum(1 for e in reg if (cache.get(e) or {}).get('box'))
+    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'Highlightly',
+              'cov': {'done': reg_done, 'total': len(reg), 'season': (sl or {}).get('done', False)}}
     body = json.dumps(league, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     oldbody = json.dumps({k: v for k, v in old.items() if k != 'updated'}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     rows = [json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in sorted(players.values(), key=lambda p: p['n'])]
@@ -336,7 +385,8 @@ def main():
     except Exception:
         oldp = ''
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    with open(CACHE, 'w') as f: json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
+    with open(CACHE, 'w') as f:
+        f.write('{\n' + ',\n'.join(json.dumps(k) + ':' + json.dumps(v, ensure_ascii=False, separators=(',', ':')) for k, v in cache.items()) + '\n}\n')
     if body == oldbody and pbody == oldp:
         print('Rien de neuf.')
         return

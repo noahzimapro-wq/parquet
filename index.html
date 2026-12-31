@@ -136,7 +136,7 @@ tr.cut td{border-bottom:2px solid var(--ink)}tr.pin td{border-bottom:2px dashed 
 .crumb{font-size:14px;opacity:.85;margin-bottom:8px;display:block}.crumb a{text-decoration:underline;text-underline-offset:3px}
 .tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
 .tile{background:var(--panel);border-radius:16px;padding:14px 16px}.sec.alt .tile{background:var(--bg)}
-.tile span{display:block;font-size:13px;color:var(--mut);font-weight:600}.tile b{font:800 38px/1.1 var(--d);display:block}.tile small{color:var(--mut);font-size:13px}
+.tile span{display:block;font-size:13px;color:var(--mut);font-weight:600}.tile b{font:800 38px/1.1 var(--d);display:block}.tile small{color:var(--mut);font-size:13px}.tile em{font-style:normal;font-weight:700;margin-left:4px}.tile em.up{color:var(--or)}.tile em.dn{color:var(--mut)}
 .sb{color:#fff;background:linear-gradient(90deg,var(--hc) 0 50%,var(--ac) 50% 100%);position:relative;overflow:hidden}
 .sb::after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 122px,rgb(255 255 255/.04) 122px 124px);pointer-events:none}
 .sbg{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:14px;padding:40px 20px;max-width:1240px;margin:0 auto;position:relative;z-index:1}
@@ -201,7 +201,7 @@ tr.cut td{border-bottom:2px solid var(--ink)}tr.pin td{border-bottom:2px dashed 
 </style>
 <footer class="foot"><div class="w">
 <div><a class="logo" href="#accueil"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#f15a29"/><g fill="none" stroke="#160a04" stroke-width="1.7" stroke-linecap="round"><path d="M1.5 16h29M16 1.5v29"/><path d="M6 5.2c4.6 4.6 4.6 17 0 21.6M26 5.2c-4.6 4.6-4.6 17 0 21.6"/></g></svg>Parquet</a>
-<p>Matchs, résultats et statistiques NBA, à l'heure de Paris. Données Highlightly, mises à jour automatiquement toutes les 30 minutes environ. Les fiches joueurs couvrent les 30 derniers jours.</p>
+<p>Matchs, résultats et statistiques NBA, à l'heure de Paris. Données Highlightly, mises à jour automatiquement toutes les 30 minutes environ. Les moyennes de saison sont calculées à partir des box scores de toute la saison régulière.</p>
 <p id="upd"></p>
 <p>Les logos officiels sont remplacés par des monogrammes aux couleurs des équipes.</p></div>
 <div><h3>Matchs</h3><a href="#accueil">Accueil</a><a href="#matchs">Programme</a><a href="#resultats">Résultats</a><a href="#classement">Classement</a></div>
@@ -232,7 +232,12 @@ const SL={pts:'Points',reb:'Rebonds',ast:'Passes décisives',fg3:'Paniers à 3 p
 const K=['min','pts','reb','ast','fg3','stl','blk','tov'];
 const AR='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 let T={},R=[],S=[],PL=[],PS={},TR={},BOX={},RID={},SID={};
-const ui={ck:'pts',line:null,sk:'pts',sd:-1,team:'',pos:'',q:'',lim:50,lk:'pts',lm:3};
+const ui={ck:'pts',line:null,sk:'pts',sd:-1,team:'',pos:'',q:'',lim:50,lk:'pts',lm:3,lms:10,per:'l6'};
+let COV=null;
+const ZS={gp:0,min:0,pts:0,reb:0,ast:0,fg3:0,stl:0,blk:0,tov:0,pra:0};
+const st=(p,per=ui.per)=>per==='sa'?(p.sa||ZS):p.a;
+const perSeg=act=>`<div class="seg" role="group" aria-label="Période"><button data-act="${act}" data-k="l6" aria-pressed="${ui.per==='l6'}">6 derniers matchs</button><button data-act="${act}" data-k="sa" aria-pressed="${ui.per==='sa'}">Saison</button></div>`;
+const covNote=()=>COV&&COV.total&&COV.done<COV.total?`<p class="note">Moyennes de saison calculées sur ${COV.done} matchs de saison régulière sur ${COV.total} joués : le robot ajoute les autres chaque jour.</p>`:'';
 
 const G=a=>({d:a[0],tm:a[1],opp:a[2],h:a[3],min:a[4],pts:a[5],reb:a[6],ast:a[7],stl:a[8],blk:a[9],tov:a[10],fg3:a[11],w:a[12],sc:a[13]});
 const val=(g,k)=>k==='pra'?g.pts+g.reb+g.ast:g[k];
@@ -275,8 +280,8 @@ function resCard(r,meta=true){
   <div class="rr ${hw?'':'v'}">${mono(r.a,32)}<span class="tn">${esc(tn(r.a))} <small>${rec(r.a)}</small></span><b>${r.as}</b></div>
   ${t?`<div class="rtop">Meilleur marqueur : <b>${esc(t.p.n)}</b> · ${line(t.g)}</div>`:''}</a>`;
 }
-const leaders=(k,min=3,n=5)=>PL.filter(p=>p.a.gp>=min).sort((a,b)=>b.a[k]-a.a[k]||b.a.gp-a.a.gp).slice(0,n);
-function leadRows(k,min,n){const L=leaders(k,min,n),m=L[0]?.a[k]||1;return L.map((p,i)=>`<a class="lr" href="${pLink(p)}"><span class="rk">${i+1}</span>${mono(p.t,30)}<span class="nm">${esc(p.n)}<small>${esc(tn(p.t))} · ${plur(p.a.gp,'match')}</small></span><span class="vl">${f1(p.a[k])}</span><span class="br"><i style="width:${p.a[k]/m*100}%"></i></span></a>`).join('')}
+const leaders=(k,min=3,n=5,per='l6')=>PL.filter(p=>st(p,per).gp>=min).sort((a,b)=>st(b,per)[k]-st(a,per)[k]||st(b,per).gp-st(a,per).gp).slice(0,n);
+function leadRows(k,min,n,per='l6'){const L=leaders(k,min,n,per),m=L[0]?st(L[0],per)[k]||1:1;return L.map((p,i)=>`<a class="lr" href="${pLink(p)}"><span class="rk">${i+1}</span>${mono(p.t,30)}<span class="nm">${esc(p.n)}<small>${esc(tn(p.t))} · ${plur(st(p,per).gp,'match')}</small></span><span class="vl">${f1(st(p,per)[k])}</span><span class="br"><i style="width:${st(p,per)[k]/m*100}%"></i></span></a>`).join('')}
 const COURT=`<svg class="court" viewBox="0 0 1440 560" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g fill="none" stroke="#160a04" stroke-opacity=".14" stroke-width="3"><rect x="760" y="-40" width="760" height="640"/><circle cx="760" cy="280" r="90"/><circle cx="760" cy="280" r="30"/><rect x="1250" y="190" width="230" height="180"/><path d="M1250 220a60 60 0 0 0 0 120"/><path d="M1480 50h-140a230 230 0 0 0 0 460h140"/><circle cx="1395" cy="280" r="14"/><path d="M1415 250v60"/></g></svg>`;
 
 /* ---------- accueil ---------- */
@@ -392,10 +397,10 @@ function vTeams(){
   ['E','O'].map((c,i)=>`<section class="sec ${i?'alt':''}"><div class="w"><div class="sh"><h2>Conférence ${c==='E'?'Est':'Ouest'}</h2></div>${DV[c].map(d=>`<div class="dv"><h3>Division ${d}</h3><div class="grid">${Object.keys(T).filter(ab=>T[ab].dv===d).sort((a,b)=>T[a].dr-T[b].dr).map(ab=>`<a class="tt" href="#equipe-${ab.toLowerCase()}">${mono(ab,52)}<div><b>${esc(tf(ab))}</b><small>${T[ab].cr}e de la conférence</small><div style="margin-top:6px">${fm(ab)}</div></div><strong>${rec(ab)}<small class="mut">bilan</small></strong></a>`).join('')}</div></div>`).join('')}</div></section>`).join('');
 }
 function rosterTable(ab){
-  const L=PL.filter(p=>p.t===ab).sort((a,b)=>b.a.pts-a.a.pts);
+  const L=PL.filter(p=>p.t===ab).sort((a,b)=>st(b).pts-st(a).pts);
   if(!L.length)return '<p class="empty">Pas encore de fiche joueur pour cette équipe.</p>';
   const cols=['gp','min','pts','reb','ast','fg3','stl','blk','pra'];
-  return `<div class="tw"><div class="scroll"><table><thead><tr><th class="l name">Joueur</th>${cols.map(k=>`<th>${k==='gp'?'MJ':SA[k]}</th>`).join('')}</tr></thead><tbody>${L.map(p=>`<tr><td class="l name"><a class="pn" href="${pLink(p)}">${esc(p.n)} <small>${esc(p.p)}</small></a></td>${cols.map(k=>`<td class="${k==='pts'?'b':''}">${k==='gp'?p.a.gp:f1(p.a[k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+  return `<div class="tw"><div class="scroll"><table><thead><tr><th class="l name">Joueur</th>${cols.map(k=>`<th>${k==='gp'?'MJ':SA[k]}</th>`).join('')}</tr></thead><tbody>${L.map(p=>`<tr><td class="l name"><a class="pn" href="${pLink(p)}">${esc(p.n)} <small>${esc(p.p)}</small></a></td>${cols.map(k=>`<td class="${k==='pts'?'b':''}">${k==='gp'?st(p).gp:f1(st(p)[k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>${ui.per==='sa'?covNote():''}`;
 }
 function vTeam(ab){
   const t=T[ab];if(!t)return notFound('Équipe introuvable');
@@ -409,7 +414,7 @@ function vTeam(ab){
    <div class="tile"><span>Prochain match</span><b>${nx[0]?(nx[0].h===ab?'vs ':'@ ')+esc(nx[0].h===ab?nx[0].a:nx[0].h):'–'}</b><small>${nx[0]?cap(fD.format(new Date(nx[0].t)))+' · '+hm(nx[0].t):'pas encore programmé'}</small></div>
   </div></div></section>
   ${nx.length?`<section class="sec tight"><div class="w"><div class="sh"><h2>Prochains matchs</h2></div><div class="grid">${nx.map(gameCard).join('')}</div></div></section>`:''}
-  <section class="sec alt"><div class="w"><div class="sh"><div><p>Moyennes sur les 6 derniers matchs de chaque joueur</p><h2>Effectif</h2></div></div>${rosterTable(ab)}</div></section>
+  <section class="sec alt"><div class="w"><div class="sh"><div><p>Moyennes par match de chaque joueur</p><h2>Effectif</h2></div>${perSeg('per-r')}</div><div id="roster" data-t="${ab}">${rosterTable(ab)}</div></div></section>
   <section class="sec"><div class="w"><div class="sh"><h2>Derniers résultats</h2></div><div class="grid">${tr.map(r=>resCard(r)).join('')||'<p class="empty">Aucun résultat suivi.</p>'}</div></div></section>`;
 }
 
@@ -417,19 +422,19 @@ function vTeam(ab){
 const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 function vPlayers(){
   const opts=Object.keys(T).sort((a,b)=>tf(a).localeCompare(tf(b),'fr')).map(ab=>`<option value="${ab}" ${ui.team===ab?'selected':''}>${esc(tf(ab))}</option>`).join('');
-  return `<section class="hero">${COURT}<div class="w"><p class="kick">Joueurs</p><h1>${PL.length} fiches joueurs</h1><p class="sub">Moyennes sur les 6 derniers matchs de chacun. Triez par colonne, filtrez par équipe ou par poste.</p></div></section>
-  <section class="sec"><div class="w"><div class="ctl"><input id="pq" type="search" placeholder="Rechercher un joueur" value="${esc(ui.q)}" aria-label="Rechercher un joueur">
+  return `<section class="hero">${COURT}<div class="w"><p class="kick">Joueurs</p><h1>${PL.length} fiches joueurs</h1><p class="sub">Moyennes sur les 6 derniers matchs ou sur toute la saison. Triez par colonne, filtrez par équipe ou par poste.</p></div></section>
+  <section class="sec"><div class="w"><div class="ctl">${perSeg('per-p')}</div><div class="ctl"><input id="pq" type="search" placeholder="Rechercher un joueur" value="${esc(ui.q)}" aria-label="Rechercher un joueur">
   <select id="pt" aria-label="Équipe"><option value="">Toutes les équipes</option>${opts}</select>
   <select id="pp" aria-label="Poste"><option value="">Tous les postes</option>${['G','F','C'].map(x=>`<option value="${x}" ${ui.pos===x?'selected':''}>${POS[x]}s</option>`).join('')}</select></div><div id="ptab"></div></div></section>`;
 }
 function renderPT(){
   const el=document.getElementById('ptab');if(!el)return;
   const q=norm(ui.q);let L=PL.filter(p=>(!q||norm(p.n).includes(q))&&(!ui.team||p.t===ui.team)&&(!ui.pos||p.p.includes(ui.pos)));
-  const k=ui.sk;L.sort((a,b)=>k==='n'?a.n.localeCompare(b.n,'fr')*-ui.sd:k==='gp'?(b.a.gp-a.a.gp)*-ui.sd:(b.a[k]-a.a[k])*-ui.sd||b.a.gp-a.a.gp);
+  const k=ui.sk;L.sort((a,b)=>k==='n'?a.n.localeCompare(b.n,'fr')*-ui.sd:(st(b)[k]-st(a)[k])*-ui.sd||st(b).gp-st(a).gp);
   const cols=[['gp','MJ'],['min','MIN'],['pts','PTS'],['reb','REB'],['ast','PD'],['fg3','3PTS'],['stl','INT'],['blk','CTR'],['pra','PRA']];
   const hd=(c,lb,cl='')=>`<th class="${cl}"><button data-act="sort" data-k="${c}" ${ui.sk===c?`aria-sort="${ui.sd<0?'descending':'ascending'}"`:''}>${lb}${ui.sk===c?(ui.sd<0?' ↓':' ↑'):''}</button></th>`;
-  el.innerHTML=L.length?`<div class="tw"><div class="scroll"><table><thead><tr>${hd('n','Joueur','l name')}<th>Éq.</th>${cols.map(([c,lb])=>hd(c,lb)).join('')}</tr></thead><tbody>${L.slice(0,ui.lim).map(p=>`<tr><td class="l name"><a class="pn" href="${pLink(p)}">${mono(p.t,26)}<span>${esc(p.n)} <small>${esc(p.p)}</small></span></a></td><td>${esc(p.t)}</td>${cols.map(([c])=>`<td class="${c===ui.sk?'b':''}">${c==='gp'?p.a.gp:f1(p.a[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
-  <p class="note">${L.length>ui.lim?`${ui.lim} joueurs affichés sur ${L.length}. <button class="btn" data-act="more">Afficher 50 de plus</button>`:`${plur(L.length,'joueur')}`}</p>`:'<p class="empty">Aucun joueur ne correspond.</p>';
+  el.innerHTML=L.length?`<div class="tw"><div class="scroll"><table><thead><tr>${hd('n','Joueur','l name')}<th>Éq.</th>${cols.map(([c,lb])=>hd(c,lb)).join('')}</tr></thead><tbody>${L.slice(0,ui.lim).map(p=>`<tr><td class="l name"><a class="pn" href="${pLink(p)}">${mono(p.t,26)}<span>${esc(p.n)} <small>${esc(p.p)}</small></span></a></td><td>${esc(p.t)}</td>${cols.map(([c])=>`<td class="${c===ui.sk?'b':''}">${c==='gp'?st(p).gp:f1(st(p)[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+  ${ui.per==='sa'?covNote():''}<p class="note">${L.length>ui.lim?`${ui.lim} joueurs affichés sur ${L.length}. <button class="btn" data-act="more">Afficher 50 de plus</button>`:`${plur(L.length,'joueur')}`}</p>`:'<p class="empty">Aucun joueur ne correspond.</p>';
 }
 function vPlayer(s){
   const p=PS[s];if(!p)return notFound('Joueur introuvable');
@@ -437,7 +442,8 @@ function vPlayer(s){
   if(ui.line==null||ui.ls!==s){ui.ls=s;ui.ck='pts';ui.line=Math.floor(a.pts)+.5}
   const cols=['min','pts','reb','ast','fg3','stl','blk','tov','pra'];
   return `<section class="band" style="--c1:${t.c1}"><div class="w">${mono(p.t,96)}<div><span class="crumb"><a href="#joueurs">Joueurs</a> · <a href="#equipe-${esc(p.t.toLowerCase())}">${esc(tf(p.t))}</a></span><h1>${esc(p.n)}</h1><p>${esc(POS[p.p]||p.p)} · ${plur(p.g.length,'match')} suivi${p.g.length>1?'s':''}</p></div><div class="big"><b>${f1(a.pts)}</b><span>points par match sur ${plur(a.gp,'match')}</span></div></div></section>
-  <section class="sec"><div class="w"><div class="tiles">${['pts','reb','ast','fg3','min','pra'].map(k=>{const mx=Math.max(...p.g.slice(0,6).map(g=>val(g,k)));return `<div class="tile"><span>${SL[k]}</span><b>${f1(a[k])}</b><small>max ${mx} sur ${a.gp} matchs</small></div>`}).join('')}</div></div></section>
+  <section class="sec"><div class="w"><p class="mut" style="margin:0 0 12px;font-weight:600;font-size:15px">Moyennes sur les 6 derniers matchs${p.sa?', comparées à la saison':''}</p><div class="tiles">${['pts','reb','ast','fg3','min','pra'].map(k=>{const mx=p.g.length?Math.max(...p.g.slice(0,6).map(g=>val(g,k))):0,sv=p.sa?p.sa[k]:null,d=sv!=null?a[k]-sv:0,tr=sv!=null&&Math.abs(d)>=Math.max(.5,sv*.08)?(d>0?`<em class="up">▲ ${f1(d)}</em>`:`<em class="dn">▼ ${f1(-d)}</em>`):'';return `<div class="tile"><span>${SL[k]}</span><b>${f1(a[k])}</b><small>${sv!=null?`saison ${f1(sv)} ${tr}`:`max ${mx} sur ${a.gp} matchs`}</small></div>`}).join('')}</div>
+  ${p.sa?`<div class="tw" style="margin-top:16px"><div class="scroll"><table><thead><tr><th class="l name">Période</th><th>MJ</th>${['min','pts','reb','ast','fg3','stl','blk','tov','pra'].map(k=>`<th>${SA[k]}</th>`).join('')}</tr></thead><tbody>${[['6 derniers matchs',a],['Saison régulière',p.sa]].map(([lb,o])=>`<tr><td class="l name"><b>${lb}</b></td><td>${o.gp}</td>${['min','pts','reb','ast','fg3','stl','blk','tov','pra'].map(k=>`<td class="${k==='pts'?'b':''}">${f1(o[k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>${covNote()}`:''}</div></section>
   <section class="sec alt"><div class="w"><div class="sh"><div><p>Derniers matchs, du plus ancien au plus récent</p><h2>Match par match</h2></div></div>
   <div class="ctl"><div class="seg" role="group" aria-label="Statistique">${['pts','reb','ast','fg3','pra','stl','blk','min'].map(k=>`<button data-act="ck" data-k="${k}" aria-pressed="${ui.ck===k}">${SA[k]}</button>`).join('')}</div>
   <div class="step" role="group" aria-label="Seuil"><button data-act="ln" data-d="-1" aria-label="Baisser le seuil">−</button><b id="lnv"></b><button data-act="ln" data-d="1" aria-label="Monter le seuil">+</button></div></div>
@@ -458,11 +464,16 @@ function renderChart(){
 
 /* ---------- leaders ---------- */
 function vLeaders(){
-  return `<section class="hero">${COURT}<div class="w"><p class="kick">Leaders</p><h1>Les meilleurs sur les 6 derniers matchs</h1><p class="sub">Moyennes par match. Choisissez la statistique et le nombre minimum de matchs joués.</p></div></section>
-  <section class="sec"><div class="w"><div class="ctl"><div class="seg" role="group" aria-label="Statistique">${['pts','reb','ast','fg3','stl','blk','pra','min'].map(k=>`<button data-act="lk" data-k="${k}" aria-pressed="${ui.lk===k}">${SL[k]}</button>`).join('')}</div>
-  <select id="lm" aria-label="Matchs minimum">${[1,2,3,4,5,6].map(n=>`<option value="${n}" ${ui.lm===n?'selected':''}>${plur(n,'match')} minimum</option>`).join('')}</select></div><div id="lead"></div></div></section>`;
+  return `<section class="hero">${COURT}<div class="w"><p class="kick">Leaders</p><h1>Les meilleurs, en forme ou sur la saison</h1><p class="sub">Moyennes par match sur les 6 derniers matchs ou sur toute la saison régulière. Choisissez la statistique et le nombre minimum de matchs joués.</p></div></section>
+  <section class="sec"><div class="w"><div class="ctl">${perSeg('per-l')}<div class="seg" role="group" aria-label="Statistique">${['pts','reb','ast','fg3','stl','blk','pra','min'].map(k=>`<button data-act="lk" data-k="${k}" aria-pressed="${ui.lk===k}">${SL[k]}</button>`).join('')}</div>
+  <select id="lm" aria-label="Matchs minimum"></select></div><div id="lead"></div></div></section>`;
 }
-function renderLead(){const el=document.getElementById('lead');if(!el)return;el.innerHTML=`<div class="lc"><h3>${SL[ui.lk]}<small>par match</small></h3>${leadRows(ui.lk,ui.lm,25)||'<p class="mut">Aucun joueur.</p>'}</div>`}
+function renderLead(){
+  const el=document.getElementById('lead'),sel=document.getElementById('lm');if(!el)return;
+  const sa=ui.per==='sa',opts=sa?[1,5,10,15,20,25]:[1,2,3,4,5,6],cur=sa?ui.lms:ui.lm;
+  if(sel)sel.innerHTML=opts.map(n=>`<option value="${n}" ${cur===n?'selected':''}>${plur(n,'match')} minimum</option>`).join('');
+  el.innerHTML=`<div class="lc"><h3>${SL[ui.lk]}<small>par match · ${sa?'saison':'6 derniers matchs'}</small></h3>${leadRows(ui.lk,cur,25,ui.per)||'<p class="mut">Aucun joueur.</p>'}</div>${sa?covNote():''}`;
+}
 
 function notFound(m){return `<section class="hero">${COURT}<div class="w"><p class="kick">Oups</p><h1>${esc(m)}</h1><p class="sub"><a href="#accueil" style="text-decoration:underline">Retour à l'accueil</a></p></div></section>`}
 
@@ -487,9 +498,10 @@ app.addEventListener('click',e=>{
   else if(act==='ck'){ui.ck=k;const p=PS[ui.ls];ui.line=Math.floor(p.a[k])+.5;for(const x of b.parentNode.children)x.setAttribute('aria-pressed',x===b);renderChart()}
   else if(act==='ln'){ui.line=Math.max(.5,ui.line+ +b.dataset.d);renderChart()}
   else if(act==='lk'){ui.lk=k;for(const x of b.parentNode.children)x.setAttribute('aria-pressed',x===b);renderLead()}
+  else if(act==='per-l'||act==='per-p'||act==='per-r'){ui.per=k;for(const x of b.parentNode.children)x.setAttribute('aria-pressed',x===b);if(act==='per-l')renderLead();else if(act==='per-p')renderPT();else{const r=document.getElementById('roster');if(r)r.innerHTML=rosterTable(r.dataset.t)}}
 });
 app.addEventListener('input',e=>{const t=e.target;if(t.id==='pq'){ui.q=t.value;ui.lim=50;renderPT()}});
-app.addEventListener('change',e=>{const t=e.target;if(t.id==='pt'){ui.team=t.value;ui.lim=50;renderPT()}else if(t.id==='pp'){ui.pos=t.value;ui.lim=50;renderPT()}else if(t.id==='lm'){ui.lm=+t.value;renderLead()}});
+app.addEventListener('change',e=>{const t=e.target;if(t.id==='pt'){ui.team=t.value;ui.lim=50;renderPT()}else if(t.id==='pp'){ui.pos=t.value;ui.lim=50;renderPT()}else if(t.id==='lm'){if(ui.per==='sa')ui.lms=+t.value;else ui.lm=+t.value;renderLead()}});
 app.addEventListener('keydown',e=>{if(e.target.id==='rail'&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){e.preventDefault();e.target.scrollBy({left:(e.key==='ArrowRight'?1:-1)*e.target.clientWidth*.85})}});
 
 /* ---------- recherche ---------- */
@@ -510,12 +522,12 @@ document.addEventListener('click',e=>{if(!e.target.closest('.find'))qr.classList
 let UPD='',ESPN_OK=true;
 const EAB={GS:'GSW',NY:'NYK',NO:'NOP',SA:'SAS',UTAH:'UTA',WSH:'WAS',PHO:'PHX'};
 function applyLeague(L){
-  T=L.teams;R=L.results||[];S=L.schedule||[];UPD=L.updated||'';TR={};RID={};SID={};
+  T=L.teams;R=L.results||[];S=L.schedule||[];UPD=L.updated||'';COV=L.cov||null;TR={};RID={};SID={};
   for(const r of R){(TR[r.h]||=[]).push(r);(TR[r.a]||=[]).push(r);RID[r.id]=r}for(const g of S)SID[g.id]=g;
   if(UPD){const u=new Date(UPD);document.getElementById('upd').textContent=`Données mises à jour le ${fDL.format(u)} à ${hm(u)}.`}
 }
 function applyPlayers(P){
-  PL=P.map(p=>({...p,g:p.g.map(G)}));PS={};BOX={};
+  PL=P.map(p=>({...p,g:p.g.map(G),sa:p.sa?{...p.sa,pra:(p.sa.pts||0)+(p.sa.reb||0)+(p.sa.ast||0)}:null}));PS={};BOX={};
   for(const p of PL){p.a=avg(p);PS[p.s]=p;for(const g of p.g)(BOX[g.tm+'|'+nk(g.d)]||=[]).push({p,g})}
 }
 const liveNow=()=>S.some(g=>state(g)==='live');
