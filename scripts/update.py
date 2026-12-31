@@ -110,6 +110,105 @@ def bref(now, cache):
     return b
 
 
+BREF_INJ = 'https://www.basketball-reference.com/friv/injuries.fcgi'
+INJ_EVERY = 2 * 3600  # rapport des blessures relu au plus toutes les 2 heures
+INJ_ST = [('out for season', 'Absent (saison)'), ('out', 'Absent'), ('day to day', 'Incertain'), ('doubtful', 'Douteux'),
+          ('questionable', 'Incertain'), ('probable', 'Probable'), ('suspended', 'Suspendu'), ('suspension', 'Suspendu')]
+
+
+def bref_inj(now, cache):
+    """Rapport des blessures de toutes les équipes, depuis Basketball-Reference (une page)."""
+    b = cache.get('_inj') or {}
+    if b.get('at') and (now - P(b['at'])).total_seconds() < INJ_EVERY: return b
+    req = urllib.request.Request(BREF_INJ, headers={'User-Agent': HEADERS['User-Agent'], 'Accept': 'text/html'})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r: page = r.read().decode('utf-8', 'replace')
+    except Exception as e:
+        print(f'  ! Blessures Basketball-Reference : {getattr(e, "code", "") or e}', file=sys.stderr)
+        return b or None
+    m = re.search(r'<table[^>]*id="injuries".*?</table>', page, re.S)
+    if not m:
+        print('  ! Blessures : tableau introuvable', file=sys.stderr)
+        return b or None
+    out = {}
+    for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', m.group(0), re.S):
+        cells = re.findall(r'<t[dh][^>]*data-stat="([^"]+)"[^>]*>(.*?)</t[dh]>', tr, re.S)
+        c = {k: H.unescape(re.sub(r'<[^>]+>', '', v)).strip() for k, v in cells}
+        vals = [H.unescape(re.sub(r'<[^>]+>', '', v)).strip() for _, v in cells]
+        if len(vals) < 4: continue
+        name = c.get('player') or c.get('name_display') or vals[0]
+        team = EN.get(c.get('team_name') or c.get('team') or vals[1])
+        desc = c.get('note') or c.get('description') or vals[3]
+        if not team or not name or name == 'Player': continue
+        dl = desc.lower()
+        st = next((fr for en, fr in INJ_ST if dl.startswith(en)), 'Incertain')
+        mm = re.match(r'^[^(]*\(([^)]*)\)', desc)
+        why = (mm.group(1) if mm else '').strip()
+        why = BODY.get(why.lower(), why)
+        out.setdefault(team, []).append({'n': name, 's': slug(name), 'st': st, 'r': why, 'd': c.get('date_update') or vals[2]})
+    if not out:
+        print('  ! Blessures : aucune ligne lue', file=sys.stderr)
+        return b or None
+    b = {'at': iso(now), 'teams': out}
+    cache['_inj'] = b
+    print(f'Blessures : {sum(len(v) for v in out.values())} joueurs signalés dans {len(out)} équipes.')
+    return b
+
+
+ODDS_KEY = os.environ.get('ODDS_API_KEY', '').strip()
+ODDS_URL = 'https://api.the-odds-api.com/v4/sports/basketball_nba/odds/?apiKey={k}&regions=eu&markets=h2h,spreads,totals&oddsFormat=decimal'
+ODDS_EVERY = 6 * 3600  # 3 crédits par lecture : environ 360 crédits par mois sur 500 gratuits
+
+
+def odds(now, cache):
+    """Cotes des bookmakers européens (The Odds API), si la clé ODDS_API_KEY est fournie."""
+    b = cache.get('_odds') or {}
+    if not ODDS_KEY: return None
+    if b.get('at') and (now - P(b['at'])).total_seconds() < ODDS_EVERY: return b
+    try:
+        with urllib.request.urlopen(urllib.request.Request(ODDS_URL.format(k=ODDS_KEY), headers=HEADERS), timeout=40) as r:
+            left = r.headers.get('x-requests-remaining')
+            j = json.loads(r.read().decode('utf-8'))
+    except Exception as e:
+        print(f'  ! Cotes : {getattr(e, "code", "") or e}', file=sys.stderr)
+        return b or None
+    med = lambda v: sorted(v)[len(v) // 2] if v else None
+    ev = []
+    for e in j if isinstance(j, list) else []:
+        h, a = EN.get(e.get('home_team')), EN.get(e.get('away_team'))
+        if not h or not a: continue
+        mlh, mla, imp, sp, tt = [], [], [], [], []
+        for bk in e.get('bookmakers') or []:
+            for mk in bk.get('markets') or []:
+                oc = {o.get('name'): o for o in mk.get('outcomes') or []}
+                if mk.get('key') == 'h2h':
+                    ph, pa = (oc.get(e['home_team']) or {}).get('price'), (oc.get(e['away_team']) or {}).get('price')
+                    if ph and pa:
+                        mlh.append((ph, bk.get('title'))); mla.append((pa, bk.get('title')))
+                        imp.append((1 / ph) / (1 / ph + 1 / pa))
+                elif mk.get('key') == 'spreads':
+                    o = oc.get(e['home_team']); o2 = oc.get(e['away_team'])
+                    if o and o2 and o.get('point') is not None: sp.append((o['point'], o['price'], o2['price']))
+                elif mk.get('key') == 'totals':
+                    o, u = oc.get('Over'), oc.get('Under')
+                    if o and u and o.get('point') is not None: tt.append((o['point'], o['price'], u['price']))
+        if not imp: continue
+        rec = {'h': h, 'a': a, 't': e.get('commence_time'), 'n': len(imp),
+               'ml': {'h': max(mlh)[0], 'hb': max(mlh)[1], 'a': max(mla)[0], 'ab': max(mla)[1]},
+               'p': {'h': round(sum(imp) / len(imp) * 100, 1), 'a': round(100 - sum(imp) / len(imp) * 100, 1)}}
+        if sp:
+            pt = med([x[0] for x in sp]); at = [x for x in sp if x[0] == pt]
+            rec['sp'] = {'pt': pt, 'h': max(x[1] for x in at), 'a': max(x[2] for x in at)}
+        if tt:
+            pt = med([x[0] for x in tt]); at = [x for x in tt if x[0] == pt]
+            rec['tot'] = {'pt': pt, 'o': max(x[1] for x in at), 'u': max(x[2] for x in at)}
+        ev.append(rec)
+    b = {'at': iso(now), 'ev': ev}
+    cache['_odds'] = b
+    print(f'Cotes : {len(ev)} matchs lus' + (f', {left} crédits restants ce mois-ci' if left else '') + '.')
+    return b
+
+
 def pos(p):
     p = (p or '').upper()
     if p in ('PG', 'SG', 'G'): return 'G'
@@ -287,7 +386,7 @@ def main():
     if live_window(D(0)) or age(D(0)) > 3 * 3600: fetch_date(D(0))
     # 2) la veille : tant qu'un match n'y est pas marqué terminé (toutes les 30 min), sinon une fois
     yd = dates.get(D(-1))
-    if not yd or any(m['stat'] in (1, 2) for m in yd['m']) and age(D(-1)) > 1500: fetch_date(D(-1))
+    if not yd or any(m['stat'] in (1, 2) for m in yd['m']) and age(D(-1)) > 800: fetch_date(D(-1))
     # 3) demain et après-demain : toutes les 6 h
     for n in (1, 2):
         if age(D(n)) > 6 * 3600 and quota.left() > RESERVE: fetch_date(D(n))
@@ -321,7 +420,7 @@ def main():
     if tonight:
         w0 = max(now, min(P(m['t']) for m in tonight) - dt.timedelta(minutes=20))
         w1 = min(end_day, max(P(m['t']) for m in tonight) + dt.timedelta(hours=4))
-        live_runs = max(0, int((w1 - w0).total_seconds() // 1800) + 1)
+        live_runs = max(0, int((w1 - w0).total_seconds() // 900) + 1)
     else:
         live_runs = 0
     dyn_reserve = live_runs + 4 + (2 if age(D(1)) > 3 * 3600 else 0)
@@ -340,6 +439,8 @@ def main():
     print(f'{got} box scores lus, {len(todo) - got} encore à récupérer, réserve gardée : {dyn_reserve}, requêtes du jour : {quota.q["used"]}/{DAILY_CAP}')
 
     # programme
+    inj = bref_inj(now, cache)
+    ob = odds(now, cache)
     sched = []
     for m in sorted(allm.values(), key=lambda m: m['t']):
         if m['stat'] not in (1, 2) or P(m['t']) < now - dt.timedelta(hours=6) or P(m['t']) > now + dt.timedelta(days=DAYS_AHEAD): continue
@@ -347,8 +448,16 @@ def main():
         if m['stat'] == 2: x['live'] = {'hs': m['hs'], 'as': m['as'], 'txt': m['txt'] or 'En cours'}
         prev = next((g for g in old.get('schedule', []) if g.get('id') == x['id']), None)
         if prev:
-            for k in ('wp', 'inj', 'note'):
+            for k in ('wp', 'inj', 'note', 'odds'):
                 if prev.get(k): x[k] = prev[k]
+        if inj:
+            x['inj'] = {k: [{'n': i['n'], 'r': i['r'], 's': i['st']} for i in inj['teams'].get(k, [])] for k in (m['h'], m['a'])}
+            x.pop('note', None)
+        if ob:
+            o = next((e for e in ob['ev'] if e['h'] == m['h'] and e['a'] == m['a'] and e.get('t') and abs((P(e['t']) - P(m['t'])).total_seconds()) < 12 * 3600), None)
+            if o:
+                x['odds'] = {k: o[k] for k in ('ml', 'sp', 'tot', 'n') if k in o}; x['odds']['at'] = ob['at']
+                x['wp'] = {m['h']: round(o['p']['h']), m['a']: round(o['p']['a'])}
         sched.append(x)
     seen_nights = {night(P(m['t'])) for m in allm.values() if P(m['t']) >= now - dt.timedelta(days=KEEP_DAYS)}
     for g in old.get('schedule', []):  # matchs à venir pas encore relus
@@ -428,6 +537,7 @@ def main():
                                          [n] + [round(v / n, 1) for v in t_[1:]]))
     reg_done = sum(1 for e in reg if (cache.get(e) or {}).get('box'))
     cov = {'done': reg_done, 'total': len(reg), 'season': (sl or {}).get('done', False)}
+    season = sorted([[allm[e]['t'], allm[e]['h'], allm[e]['a'], allm[e]['hs'], allm[e]['as']] for e in reg], key=lambda x: x[0])
     b = bref(now, cache)
     if b:
         rows = b['rows']
@@ -447,10 +557,21 @@ def main():
                 miss.append(p['n'])
         print(f'Moyennes de saison : {hit} joueurs reliés, {len(miss)} sans correspondance' + (f' ({", ".join(miss[:12])})' if miss else ''))
         cov = {'src': 'bref', 'at': b['at']}
-    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'Highlightly', 'cov': cov}
+    plist = sorted(players.values(), key=lambda p: p['n'])
+    idx = {p['s']: i for i, p in enumerate(plist)}
+    tg = {}
+    for g in sorted(boxed, key=lambda g: g['t']):
+        if (g['t'][:10], g['h'], g['a']) not in regkey: continue
+        for side, rws in g['box'].items():
+            home = 1 if side == g['h'] else 0
+            us, them = (g['hs'], g['as']) if home else (g['as'], g['hs'])
+            tg.setdefault(side, []).append([g['t'], g['a'] if home else g['h'], home, us, them, sorted(idx[r[1]] for r in rws if r[1] in idx and r[3] > 0)])
+    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'Highlightly', 'cov': cov, 'season': season, 'tg': tg}
+    if inj: league['inj'] = {'at': inj['at'], 'teams': inj['teams']}
+    if ob: league['odds_at'] = ob['at']
     body = json.dumps(league, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     oldbody = json.dumps({k: v for k, v in old.items() if k != 'updated'}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
-    rows = [json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in sorted(players.values(), key=lambda p: p['n'])]
+    rows = [json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in plist]
     pbody = '[\n' + ',\n'.join(rows) + '\n]\n'
     try:
         with open(os.path.join(DATA, 'players.json')) as f: oldp = f.read()
