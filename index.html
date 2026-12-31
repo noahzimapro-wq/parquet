@@ -233,6 +233,7 @@ const K=['min','pts','reb','ast','fg3','stl','blk','tov'];
 const AR='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 let T={},R=[],S=[],PL=[],PS={},TR={},BOX={},RID={},SID={};
 const ui={ck:'pts',line:null,sk:'pts',sd:-1,team:'',pos:'',q:'',lim:50,lk:'pts',lm:3,lms:10,per:'l6'};
+const BUILD='2026-12-31b';
 let COV=null;
 const ZS={gp:0,min:0,pts:0,reb:0,ast:0,fg3:0,stl:0,blk:0,tov:0,pra:0};
 const st=(p,per=ui.per)=>per==='sa'?(p.sa||ZS):p.a;
@@ -574,13 +575,14 @@ async function pollLive(){
     if(ch)refresh();
   }catch(e){ESPN_OK=false}
 }
+async function checkBuild(){try{const h=await(await fetch('index.html?t='+Date.now(),{cache:'no-store'})).text();const m=h.match(/const BUILD='([0-9a-z-]+)'/);if(m&&m[1]!==BUILD&&!location.search.includes('v='+m[1]))location.replace(location.pathname+'?v='+m[1]+location.hash)}catch(e){}}
 (async()=>{
   try{
     applyLeague(await getJSON('data/league.json?t='+Date.now()));
     applyPlayers(await getJSON('data/players.json?t='+Date.now(),n=>{const e=document.getElementById('load');if(e)e.textContent=`Chargement des fiches joueurs… ${Math.round(n/1024)} Ko`}));
     route();paintLive();addEventListener('hashchange',()=>route());
-    setInterval(pollData,60000);setInterval(pollLive,30000);pollLive();
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollData();pollLive()}});
+    setInterval(pollData,60000);setInterval(pollLive,30000);pollLive();checkBuild();setInterval(checkBuild,300000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollData();pollLive();checkBuild()}});
   }catch(err){app.innerHTML=notFound('Impossible de charger les données');console.error(err)}
 })();
 }
