@@ -296,14 +296,16 @@ const isOut=i=>/^Absent|^Suspendu/.test(i.st);
 function injImpact(ab){
   const gp=TS[ab]?.all.n||0,out=[];let s=0;
   const tgp=T[ab]?T[ab].w+T[ab].l:gp;
-  for(const i of (INJ[ab]||[]).filter(isOut)){const p=PS[i.s],sa=p?.sa||(i.sa?{gp:i.sa[0],min:i.sa[1],pts:i.sa[2]}:null);if(!sa||sa.min<15)continue;const share=tgp?Math.min(1,sa.gp/tgp):1,v=Math.min(8,.35*sa.pts*share);if(v>=.3){s+=v;out.push({n:p?p.n:i.n,p,v})}}
+  const last3=(TR[ab]||[]).slice(0,3).map(r=>nk(r.t));
+  for(const i of (INJ[ab]||[]).filter(isOut)){const p=PS[i.s],sa=p?.sa||(i.sa?{gp:i.sa[0],min:i.sa[1],pts:i.sa[2]}:null);if(!sa||sa.min<15)continue;
+    const recent=p&&p.g.some(g=>g.tm===ab&&last3.includes(nk(g.d))),share=tgp?Math.min(1,sa.gp/tgp):1,v=Math.min(8,.35*sa.pts*share*(recent?1:.4));if(v>=.3){s+=v;out.push({n:p?p.n:i.n,p,v,old:!recent})}}
   return {s,out:out.sort((a,b)=>b.v-a.v)};
 }
 function predict(g){
   const A=TS[g.h],B=TS[g.a];if(!A||!B||A.all.n<3||B.all.n<3)return null;
-  const rt=X=>{const w=X.all.n/(X.all.n+8);return w*(.7*(X.all.pf-X.all.pa)+.3*(X.l10.pf-X.l10.pa))};
+  const rt=ab=>{const X=TS[ab],t=T[ab],n=t?t.w+t.l:X.all.n,full=X.all.n>=.8*n,base=full?X.all.pf-X.all.pa:(n?(t.w/n-.5)*33:0);return n/(n+6)*(.7*base+.3*(X.l10.pf-X.l10.pa))};
   const rh=rest(g.h,g.t),ra=rest(g.a,g.t),ih=injImpact(g.h),ia=injImpact(g.a);
-  const m=rt(A)-rt(B)+HCA-(rh===0?1.5:0)+(ra===0?1.5:0)-ih.s+ia.s;
+  const m=rt(g.h)-rt(g.a)+HCA-(rh===0?1.5:0)+(ra===0?1.5:0)-ih.s+ia.s;
   const tot=(A.all.pf+B.all.pa)/2+(B.all.pf+A.all.pa)/2-.6*(ih.s+ia.s);
   return {m,p:Phi(m/SD),tot,rh,ra,ih,ia};
 }
@@ -330,7 +332,7 @@ const sumStrip=items=>`<div class="sum">${items.map(i=>`<div><span>${i.lb}</span
 
 function progTable(list,withDate=false){
   if(!list.length)return '<p class="empty">Aucun match programmé.</p>';
-  const wp=list.some(g=>g.wp&&g.hs==null&&!RID[g.id]);
+  const wp=list.some(g=>g.wp&&g.odds&&g.hs==null&&!RID[g.id]);
   return tbl(`<th class="l">Heure</th><th class="l">Domicile</th><th class="c">Score</th><th class="l">Extérieur</th>${wp?'<th class="hm">Victoire dom.</th>':''}<th class="hm">Repos dom.</th><th class="hm">Repos ext.</th><th class="c hm">Forme dom.</th><th class="c hm">Forme ext.</th><th class="l hm"><span class="dim">Fiche</span></th>`,
     list.map(x=>{
       const r=x.hs!=null?x:RID[x.id],fin=!!r,s_=fin?'fini':state(x);
@@ -339,7 +341,7 @@ function progTable(list,withDate=false){
       else if(s_==='live'){when=`<span class="lv"><i class="pulse"></i>${x.live?.txt?esc(x.live.txt):'En cours'}</span>`;if(x.live)score=`<span class="k">${x.live.hs} – ${x.live.as}</span>`}
       else if(s_==='attente')when=`<span class="mut">Score à venir</span>`;
       const rd=ab=>{if(fin)return NONE;const n=rest(ab,x.t);return n==null?NONE:n===0?'<span class="tag">B2B</span>':plur(n,'jour')};
-      return `<tr data-href="#match-${x.id}"><td class="l">${when}</td><td class="l">${tmRec(x.h)}</td><td class="c">${score}</td><td class="l">${tmRec(x.a)}</td>${wp?`<td class="hm">${x.wp&&!fin?pc(x.wp[x.h]):NONE}</td>`:''}<td class="hm">${rd(x.h)}</td><td class="hm">${rd(x.a)}</td><td class="c hm">${fm(x.h)}</td><td class="c hm">${fm(x.a)}</td><td class="l hm"><a class="lk" href="#match-${x.id}">${fin?'Box score':'Avant-match'}</a></td></tr>`;
+      return `<tr data-href="#match-${x.id}"><td class="l">${when}</td><td class="l">${tmRec(x.h)}</td><td class="c">${score}</td><td class="l">${tmRec(x.a)}</td>${wp?`<td class="hm">${x.wp&&x.odds&&!fin?pc(x.wp[x.h]):NONE}</td>`:''}<td class="hm">${rd(x.h)}</td><td class="hm">${rd(x.a)}</td><td class="c hm">${fm(x.h)}</td><td class="c hm">${fm(x.a)}</td><td class="l hm"><a class="lk" href="#match-${x.id}">${fin?'Box score':'Avant-match'}</a></td></tr>`;
     }).join(''),'','pg');
 }
 function gsum(r,date=false){
@@ -446,7 +448,7 @@ function vMatch(id){
   }else{
     const rh=rest(h,g.t),ra=rest(a,g.t),rl=n=>n==null?NONE:n===0?'<span class="tag">B2B</span>':plur(n,'jour');
     const pre=[['Bilan',wpct(h),wpct(a),rec(h),rec(a)],['Rang en conférence',-T[h].cr,-T[a].cr,`${ord(T[h].cr)} ${T[h].c==='E'?'Est':'Ouest'}`,`${ord(T[a].cr)} ${T[a].c==='E'?'Est':'Ouest'}`],...form,['Jours de repos',rh??0,ra??0,rl(rh),rl(ra)]];
-    if(g.wp)pre.push(["Probabilité de victoire (d'après les cotes)",g.wp[h],g.wp[a],pc(g.wp[h]),pc(g.wp[a])]);
+    if(g.wp&&g.odds)pre.push(["Probabilité de victoire (d'après les cotes)",g.wp[h],g.wp[a],pc(g.wp[h]),pc(g.wp[a])]);
     const gi=g.inj||(INJAT?{[h]:(INJ[h]||[]).map(i=>({n:i.n,r:i.r,s:i.st})),[a]:(INJ[a]||[]).map(i=>({n:i.n,r:i.r,s:i.st}))}:null);
     const inj=!gi?'<p class="empty">Rapport des blessures pas encore publié.</p>':[h,a].map(ab=>`<h3 class="h3">${mono(ab,22)}<span>${esc(tn(ab))}</span></h3>${gi[ab]==null?'<p class="empty">Rapport pas encore publié.</p>':gi[ab].length?tbl('<th class="l">Joueur</th><th class="l">Motif</th><th>Statut</th>',gi[ab].map(x=>`<tr><td class="l k">${esc(x.n)}</td><td class="l mut">${esc(x.r)}</td><td><span class="st">${esc(x.s)}</span></td></tr>`).join('')):'<p class="empty">Aucun absent signalé.</p>'}`).join('')+(g.note&&!INJAT?`<p class="note">${esc(g.note)}</p>`:'')+(INJAT?`<p class="note">Rapport Basketball-Reference relu le ${fDL.format(new Date(INJAT))} à ${hm(INJAT)}.</p>`:'');
     body=sec(`<div class="two"><div>${sh2('Avant-match')}${cmpTable(h,a,pre)}</div><div>${sh2('Infirmerie')}${inj}</div></div>`)
@@ -460,9 +462,9 @@ function vMatch(id){
 
 function pronoSec(g){
   const pr=predict(g),h=g.h,a=g.a;if(!pr)return '';
-  const strip=sumStrip([{lb:`Victoire ${esc(tn(h))}`,v:pc(pr.p*100),sub:g.odds&&g.wp?`bookmakers ${pc(g.wp[h])}`:'modèle Parquet'},{lb:`Victoire ${esc(tn(a))}`,v:pc((1-pr.p)*100),sub:g.odds&&g.wp?`bookmakers ${pc(g.wp[a])}`:'modèle Parquet'},{lb:'Écart prévu',v:`${esc(h)} ${fpt(Math.round(pr.m*10)/10)}`,sub:g.odds?.sp?`ligne ${esc(h)} ${fpt(g.odds.sp.pt)}`:'points en faveur du domicile'},{lb:'Total prévu',v:f1(pr.tot),sub:g.odds?.tot?`ligne ${fpn(g.odds.tot.pt)}`:'points des deux équipes'}]);
+  const strip=sumStrip([{lb:`Victoire ${esc(tn(h))}`,v:pc(pr.p*100),sub:g.odds&&g.wp?`bookmakers ${pc(g.wp[h])}`:'modèle Parquet'},{lb:`Victoire ${esc(tn(a))}`,v:pc((1-pr.p)*100),sub:g.odds&&g.wp?`bookmakers ${pc(g.wp[a])}`:'modèle Parquet'},{lb:'Handicap prévu',v:hcp(g,pr),sub:g.odds?.sp?`ligne bookmakers ${esc(h)} ${fpt(g.odds.sp.pt)}`:'écart de points attendu pour le favori'},{lb:'Total prévu',v:f1(pr.tot),sub:g.odds?.tot?`ligne ${fpn(g.odds.tot.pt)}`:'points des deux équipes'}]);
   const adj=[];if(pr.rh===0)adj.push(`${esc(tn(h))} en back-to-back (−1,5 pt)`);if(pr.ra===0)adj.push(`${esc(tn(a))} en back-to-back (−1,5 pt)`);
-  for(const [ab,I] of [[h,pr.ih],[a,pr.ia]])if(I.out.length)adj.push(`absents ${esc(tn(ab))} : ${I.out.map(x=>`${esc(x.n)} (−${f1(x.v)})`).join(', ')}`);
+  for(const [ab,I] of [[h,pr.ih],[a,pr.ia]])if(I.out.length)adj.push(`absents ${esc(tn(ab))} : ${I.out.map(x=>`${esc(x.n)} (−${f1(x.v)}${x.old?', déjà absent':''})`).join(', ')}`);
   const B=bets(g,pr);
   const vt=B.length?tbl('<th class="l">Pari</th><th class="l">Sélection</th><th>Meilleure cote</th><th>Proba de la cote</th><th>Proba Parquet</th><th>Value</th>',
     B.map(x=>`<tr><td class="l mut">${x.k}</td><td class="l k">${esc(x.sel)}</td><td>${fod(x.c)}${x.b?` <small class="mut">${esc(x.b)}</small>`:''}</td><td>${pc(100/x.c)}</td><td>${pc(x.p*100)}</td><td class="${x.e>=VALUE_MIN?'hi':'lo'}">${x.e>0?'+':''}${Math.round(x.e*100)} %</td></tr>`).join('')):'<p class="note">Cotes pas encore disponibles pour ce match : seul le prono du modèle s\'affiche.</p>';
@@ -505,10 +507,11 @@ function vTeam(ab){
 }
 function splitsTable(ab){
   const X=TS[ab];if(!X||!X.all.n)return '<p class="empty">Pas encore assez de matchs.</p>';
-  const rows=[['Saison',X.all],['Domicile',X.home],['Extérieur',X.away],['10 derniers matchs',X.l10],['Back-to-back',X.b2b],['1 jour de repos',X.r1],['2 jours ou plus',X.r2]];
+  const n=T[ab]?T[ab].w+T[ab].l:X.all.n,full=X.all.n>=.8*n;
+  const rows=[[full?'Saison':'Matchs lus',X.all],['Domicile',X.home],['Extérieur',X.away],['10 derniers matchs',X.l10],['Back-to-back',X.b2b],['1 jour de repos',X.r1],['2 jours ou plus',X.r2]];
   return tbl('<th class="l">Situation</th><th>MJ</th><th>V-D</th><th>%</th><th>Marqués</th><th>Encaissés</th><th>Écart</th>',
     rows.map(([lb,o])=>`<tr><td class="l k">${lb}</td><td>${o.n}</td><td>${o.n?o.w+'-'+(o.n-o.w):NONE}</td><td>${o.n?(o.w/o.n).toFixed(3).replace(/^0/,''):NONE}</td><td>${o.n?f1(o.pf):NONE}</td><td>${o.n?f1(o.pa):NONE}</td><td>${o.n?sgn(o.pf-o.pa):NONE}</td></tr>`).join(''))
-    +`<p class="note">${SEAS.length?`Sur les ${plur(X.all.n,'match')} de saison régulière lus.`:`Sur les ${plur(X.all.n,'match')} des 30 derniers jours, en attendant la liste de toute la saison.`} Le repos compte les jours sans match avant la rencontre.</p>`;
+    +`<p class="note">${full?`Sur les ${plur(X.all.n,'match')} de saison régulière.`:`Sur les ${plur(X.all.n,'match')} lus pour l'instant, sur ${n} joués : le robot charge la liste de toute la saison dès que le quota du jour le permet.`} Le repos compte les jours sans match avant la rencontre.</p>`;
 }
 function withWithout(ab){
   const G=TG[ab]||[];if(G.length<3)return '<p class="empty">Pas encore assez de box scores intégrés pour cette équipe.</p>';
@@ -567,6 +570,7 @@ function renderChart(){
 }
 
 /* ---------- pronos ---------- */
+const hcp=(g,pr)=>{const f=pr.m>=0?g.h:g.a;return `${esc(f)} −${fpn(Math.round(Math.abs(pr.m)*2)/2||.5)}`};
 const favTxt=(g,pr)=>{const hf=pr.p>=.5;return `<span class="vsx">${mono(hf?g.h:g.a,18)}<span class="k">${esc(tn(hf?g.h:g.a))}</span><span class="mut">${pc((hf?pr.p:1-pr.p)*100)}</span></span>`};
 function bestBet(g,pr){const b=bets(g,pr).sort((x,y)=>y.e-x.e)[0];return b&&b.e>=VALUE_MIN?b:null}
 function vPronos(){
@@ -574,11 +578,11 @@ function vPronos(){
   let out=ph('Pronos et value',"Probabilité de victoire, écart et total de points estimés par le modèle de Parquet, comparés aux cotes des bookmakers. Une value apparaît quand le modèle donne plus de chances à un pari que ce que la cote paie.");
   for(const k of ks){
     const GM=nightGames(k).filter(g=>g.hs==null&&!RID[g.id]);if(!GM.length)continue;
-    out+=sec(sh2(`${esc(nightName(k))} <span class="h2s">${esc(nl(k))}</span>`)+tbl(`<th class="l">Heure</th><th class="l">Match</th><th class="l">Prono Parquet</th><th>Écart prévu</th><th>Total prévu</th><th>Cote dom.</th><th>Cote ext.</th><th>Proba bookmakers</th><th class="l">Meilleure value</th>`,
-      GM.map(g=>{const pr=predict(g),b=pr&&bestBet(g,pr),o=g.odds;return `<tr data-href="#match-${g.id}"><td class="l">${hm(g.t)}</td><td class="l"><span class="vsx">${tmName(g.h)}<span class="dim">–</span>${tmName(g.a)}</span></td><td class="l">${pr?favTxt(g,pr):NONE}</td><td>${pr?`${esc(g.h)} ${fpt(Math.round(pr.m*10)/10)}`:NONE}</td><td>${pr?f1(pr.tot):NONE}</td><td>${o?.ml?fod(o.ml.h):NONE}</td><td>${o?.ml?fod(o.ml.a):NONE}</td><td>${o&&g.wp?`${pc(g.wp[g.h])} – ${pc(g.wp[g.a])}`:NONE}</td><td class="l">${b?`<span class="val">${esc(b.sel)} à ${fod(b.c)}, +${Math.round(b.e*100)} %</span>`:o?'<span class="val no">Aucune</span>':NONE}</td></tr>`}).join('')));
+    out+=sec(sh2(`${esc(nightName(k))} <span class="h2s">${esc(nl(k))}</span>`)+tbl(`<th class="l">Heure</th><th class="l">Match</th><th class="l">Prono Parquet</th><th>Handicap prévu</th><th>Total prévu</th><th>Cote dom.</th><th>Cote ext.</th><th>Proba bookmakers</th><th class="l">Meilleure value</th>`,
+      GM.map(g=>{const pr=predict(g),b=pr&&bestBet(g,pr),o=g.odds;return `<tr data-href="#match-${g.id}"><td class="l">${hm(g.t)}</td><td class="l"><span class="vsx">${tmName(g.h)}<span class="dim">–</span>${tmName(g.a)}</span></td><td class="l">${pr?favTxt(g,pr):NONE}</td><td>${pr?hcp(g,pr):NONE}</td><td>${pr?f1(pr.tot):NONE}</td><td>${o?.ml?fod(o.ml.h):NONE}</td><td>${o?.ml?fod(o.ml.a):NONE}</td><td>${o&&g.wp?`${pc(g.wp[g.h])} – ${pc(g.wp[g.a])}`:NONE}</td><td class="l">${b?`<span class="val">${esc(b.sel)} à ${fod(b.c)}, +${Math.round(b.e*100)} %</span>`:o?'<span class="val no">Aucune</span>':NONE}</td></tr>`}).join('')));
   }
   if(out.indexOf('<table')<0)out+=sec('<p class="empty">Aucun match à venir pour l\'instant.</p>');
-  out+=sec(`${any?'':`<p class="lede">Les cotes ne sont pas encore branchées : sans elles, seul le prono du modèle s'affiche.</p>`}<div class="why"><p><b>Comment le modèle calcule.</b> Il part de la différence de points par match de chaque équipe sur la saison (70 %) et sur ses 10 derniers matchs (30 %), réduite en début de saison. Il ajoute 2,5 points à l'équipe qui reçoit, retire 1,5 point à une équipe en back-to-back, et retire pour chaque absent environ un tiers de ses points par match, selon la part des matchs qu'il a joués. La probabilité suit un écart type de 12 points sur l'écart, de 17 points sur le total.</p><p style="margin-top:8px">Ce sont des estimations statistiques, pas des certitudes. Ne misez que ce que vous pouvez vous permettre de perdre.</p></div>`);
+  out+=sec(`${any?'':`<p class="lede">Les cotes ne sont pas encore branchées : sans elles, seul le prono du modèle s'affiche.</p>`}<div class="why"><p><b>Comment le modèle calcule.</b> Il part de la différence de points par match de chaque équipe sur la saison (70 %) et sur ses 10 derniers matchs (30 %), réduite en début de saison ; tant que toute la saison n'est pas chargée, le bilan victoires-défaites sert de base. Il ajoute 2,5 points à l'équipe qui reçoit, retire 1,5 point à une équipe en back-to-back, et retire pour chaque absent environ un tiers de ses points par match, selon la part des matchs qu'il a joués, moins s'il manque déjà depuis plusieurs matchs. La probabilité suit un écart type de 12 points sur l'écart, de 17 points sur le total.</p><p style="margin-top:8px">Ce sont des estimations statistiques, pas des certitudes. Ne misez que ce que vous pouvez vous permettre de perdre.</p></div>`);
   return out;
 }
 
@@ -602,8 +606,8 @@ function renderProps(){
     const base=ui.pm==='sa'&&p.sa?p.sa[c]:p.a[c],line=Math.max(.5,Math.floor(base)+.5),v=p.g.slice(0,10).map(g=>val(g,c)),hit=x=>ui.pd==='o'?x>line:x<line;
     const n5=Math.min(5,v.length),h5=v.slice(0,5).filter(hit).length,h10=v.filter(hit).length;
     return {p,line,v,h5,n5,h10,n10:v.length,r:v.length?h10/v.length:0,hit}}).sort((a,b)=>b.r-a.r||b.h5/b.n5-a.h5/a.n5||(b.p.sa?.min||0)-(a.p.sa?.min||0));
-  el.innerHTML=L.length?tbl(`<th class="l">Joueur</th><th class="l">Match</th><th>MIN</th><th>Saison</th><th>6 der.</th><th class="on">Ligne</th><th>5 der.</th><th>10 der.</th><th>%</th><th class="l">10 derniers matchs</th><th title="Rang de l'adversaire aux points encaissés par match : 1er = meilleure défense">Déf. adv.</th>`,
-    L.map(x=>{const p=x.p,o=opp[p.t],cl=x.r>=.7?'hi':x.r<=.3?'lo':'';return `<tr><td class="l">${plName(p)}</td><td class="l"><span class="vsx"><span class="mut">${o.h?'vs':'@'}</span>${esc(tn(o.o))}<span class="dim">${hm(o.g.t)}</span></span></td><td>${f0(p.sa?p.sa.min:p.a.min)}</td><td>${p.sa?f1(p.sa[c]):NONE}</td><td>${f1(p.a[c])}</td><td class="on">${(ui.pd==='o'?'+':'−')}${fpn(x.line)}</td><td>${x.h5}/${x.n5}</td><td>${x.h10}/${x.n10}</td><td class="${cl}">${pc(x.r*100)}</td><td class="l"><span class="chips">${x.v.slice().reverse().map(y=>`<i class="${x.hit(y)?'y':''}">${y}</i>`).join('')}</span></td><td>${TS[o.o]?.drk?ord(TS[o.o].drk):NONE}</td></tr>`}).join(''))
+  el.innerHTML=L.length?tbl(`<th class="l">Joueur</th><th class="l hm">Match</th><th class="hm">MIN</th><th>Saison</th><th class="hm">6 der.</th><th class="on">Ligne</th><th class="hm">5 der.</th><th>10 der.</th><th>%</th><th class="l hm">10 derniers matchs</th><th class="hm" title="Rang de l'adversaire aux points encaissés par match : 1er = meilleure défense">Déf. adv.</th>`,
+    L.map(x=>{const p=x.p,o=opp[p.t],cl=x.r>=.7?'hi':x.r<=.3?'lo':'';return `<tr><td class="l">${plName(p)}</td><td class="l hm"><span class="vsx"><span class="mut">${o.h?'vs':'@'}</span>${esc(tn(o.o))}<span class="dim">${hm(o.g.t)}</span></span></td><td class="hm">${f0(p.sa?p.sa.min:p.a.min)}</td><td>${p.sa?f1(p.sa[c]):NONE}</td><td class="hm">${f1(p.a[c])}</td><td class="on">${(ui.pd==='o'?'+':'−')}${fpn(x.line)}</td><td class="hm">${x.h5}/${x.n5}</td><td>${x.h10}/${x.n10}</td><td class="${cl}">${pc(x.r*100)}</td><td class="l hm"><span class="chips">${x.v.slice().reverse().map(y=>`<i class="${x.hit(y)?'y':''}">${y}</i>`).join('')}</span></td><td class="hm">${TS[o.o]?.drk?ord(TS[o.o].drk):NONE}</td></tr>`}).join(''))
     +`<p class="note">${plur(L.length,'joueur')}. Les 10 derniers matchs se lisent du plus ancien au plus récent ; en vert, ceux où la ligne est passée. Pour tester une autre ligne, ouvrez la fiche du joueur.</p>`:'<p class="empty">Aucun joueur ne correspond : essayez moins de minutes minimum, ou attendez que le programme de la nuit soit publié.</p>';
 }
 
