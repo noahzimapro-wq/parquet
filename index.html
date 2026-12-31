@@ -237,7 +237,7 @@ let COV=null;
 const ZS={gp:0,min:0,pts:0,reb:0,ast:0,fg3:0,stl:0,blk:0,tov:0,pra:0};
 const st=(p,per=ui.per)=>per==='sa'?(p.sa||ZS):p.a;
 const perSeg=act=>`<div class="seg" role="group" aria-label="Période"><button data-act="${act}" data-k="l6" aria-pressed="${ui.per==='l6'}">6 derniers matchs</button><button data-act="${act}" data-k="sa" aria-pressed="${ui.per==='sa'}">Saison</button></div>`;
-const covNote=()=>COV&&COV.total&&COV.done<COV.total?`<p class="note">Moyennes de saison calculées sur ${COV.done} matchs de saison régulière sur ${COV.total} joués : le robot ajoute les autres chaque jour.</p>`:'';
+const covNote=()=>!COV?'':!COV.season?`<p class="note">Moyennes de saison en construction : elles reposent pour l'instant sur ${COV.done} matchs récents. Le robot récupère le reste de la saison chaque nuit à partir de 1 h, heure de Paris.</p>`:COV.done<COV.total?`<p class="note">Moyennes de saison calculées sur ${COV.done} matchs de saison régulière sur ${COV.total} joués : le robot ajoute les autres chaque nuit.</p>`:'';
 
 const G=a=>({d:a[0],tm:a[1],opp:a[2],h:a[3],min:a[4],pts:a[5],reb:a[6],ast:a[7],stl:a[8],blk:a[9],tov:a[10],fg3:a[11],w:a[12],sc:a[13]});
 const val=(g,k)=>k==='pra'?g.pts+g.reb+g.ast:g[k];
