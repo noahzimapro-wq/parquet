@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Robot de mise à jour de Parquet.
 
-Récupère les données publiques de NBA.com (programme de la saison, scores en
-direct, box scores, cotes) et écrit data/league.json et data/players.json au
-format lu par index.html. Le classement est recalculé à partir des résultats.
-L'infirmerie vient d'ESPN quand ESPN répond. Aucune dépendance.
-
-Lancé toutes les 10 minutes par .github/workflows/update.yml.
+Récupère les données d'API-NBA (API-Sports) avec la clé APISPORTS_KEY :
+calendrier et scores de la saison, box scores des joueurs. Le classement est
+recalculé à partir des résultats. Le robot surveille son quota (100 requêtes
+par jour en formule gratuite) et remplit l'historique petit à petit.
+Écrit data/league.json et data/players.json au format lu par index.html.
 """
 import json, os, re, sys, time, unicodedata, urllib.request, urllib.error
 import datetime as dt
@@ -14,9 +13,6 @@ import datetime as dt
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, 'data')
 CACHE = os.path.join(DATA, 'cache', 'games.json')
-BASE = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba'
-NBA = 'https://cdn.nba.com/static/json'
-SCHED_EVERY = 3600  # le calendrier complet (lourd) n'est relu qu'une fois par heure
 DAYS_BACK, DAYS_AHEAD, KEEP_DAYS = 24, 3, 30
 UTC = dt.timezone.utc
 
@@ -55,29 +51,47 @@ def ab(x):
     return ESPN_AB.get(x, x)
 
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-           "Accept": "application/json, text/plain, */*", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
-           "Accept-Encoding": "gzip, deflate", "Cache-Control": "no-cache", "Pragma": "no-cache"}
+HEADERS = {"User-Agent": "parquet-bot (+https://github.com/noahzimapro-wq/parquet)", "Accept": "application/json"}
 
 
-def get(url, tries=3, timeout=40):
-    import gzip, zlib
-    h = dict(HEADERS)
-    if 'nba.com' in url:
-        h.update({"Origin": "https://www.nba.com", "Referer": "https://www.nba.com/"})
+def get(url, tries=2, timeout=30, headers=None):
+    h = dict(HEADERS, **(headers or {}))
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers=h)
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-                enc = (r.headers.get('Content-Encoding') or '').lower()
-                if enc == 'gzip' or raw[:2] == b'\x1f\x8b': raw = gzip.decompress(raw)
-                elif enc == 'deflate': raw = zlib.decompress(raw)
-                return json.loads(raw.decode('utf-8'))
+            with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
+                return json.loads(r.read().decode('utf-8'))
         except Exception as e:
-            print(f'  ! {url} ({e}), essai {i + 1}/{tries}', file=sys.stderr)
+            print(f'  ! {url.split("?")[0]} ({e}), essai {i + 1}/{tries}', file=sys.stderr)
             time.sleep(2 + 3 * i)
     return None
+
+
+API = 'https://v2.nba.api-sports.io'
+KEY = os.environ.get('APISPORTS_KEY', '').strip()
+QUOTA = {'left': None, 'used': 0}
+
+
+def api(path):
+    """Une requête API-NBA ; met à jour le quota restant d'après les en-têtes."""
+    if QUOTA['left'] is not None and QUOTA['left'] <= 3:
+        return None
+    req = urllib.request.Request(API + path, headers=dict(HEADERS, **{'x-apisports-key': KEY}))
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r:
+            QUOTA['used'] += 1
+            left = r.headers.get('x-ratelimit-requests-remaining')
+            if left is not None and str(left).lstrip('-').isdigit(): QUOTA['left'] = int(left)
+            j = json.loads(r.read().decode('utf-8'))
+    except Exception as e:
+        print(f'  ! API-NBA {path.split("?")[0]} ({e})', file=sys.stderr)
+        return None
+    err = j.get('errors')
+    if err:
+        print(f'  ! API-NBA {path} : {err}', file=sys.stderr)
+        if isinstance(err, dict) and any(k in err for k in ('requests', 'rateLimit', 'token', 'access', 'plan')):
+            QUOTA['left'] = 0
+        return None
+    return j.get('response') or []
 
 
 def slug(n):
@@ -165,163 +179,112 @@ def predictor(summ, h, a):
     return None
 
 
-def dur(v):
-    m = re.match(r'PT(\d+)M', str(v or ''))
-    return int(m.group(1)) if m else mins(v)
+def season_of(now):
+    return now.year if now.month >= 9 else now.year - 1
 
 
-FR_STATUS = [(r'^Q(\d) (\d+:\d+)', lambda m: f"{m.group(1)}{'er' if m.group(1) == '1' else 'e'} QT · {m.group(2)}"),
-             (r'^End Q(\d)', lambda m: f"Fin du {m.group(1)}{'er' if m.group(1) == '1' else 'e'} QT"),
-             (r'^Half', lambda m: 'Mi-temps'), (r'^OT(\d*) (\d+:\d+)', lambda m: f"Prolongation {m.group(1)} · {m.group(2)}".replace('  ', ' ')),
-             (r'^Final', lambda m: 'Terminé')]
-
-
-def fr_status(t):
-    t = (t or '').strip()
-    for pat, f in FR_STATUS:
-        m = re.match(pat, t)
-        if m: return f(m)
-    return t or 'En cours'
-
-
-def nba_box(bx):
+def box_rows(resp):
     out = {}
-    g = (bx or {}).get('game') or {}
-    for side in ('homeTeam', 'awayTeam'):
-        tm = g.get(side) or {}
-        t = ab(tm.get('teamTricode'))
-        rows = []
-        for p in tm.get('players') or []:
-            st = p.get('statistics') or {}
-            if str(p.get('played', '1')) != '1': continue
-            m = dur(st.get('minutes') or st.get('minutesCalculated'))
-            pts, reb, ast = num(st.get('points')), num(st.get('reboundsTotal')), num(st.get('assists'))
-            if m == 0 and pts == 0 and reb == 0 and ast == 0: continue
-            name = p.get('name') or f"{p.get('firstName', '')} {p.get('familyName', '')}".strip()
-            rows.append([name, slug(name), pos(p.get('position')), max(m, 1), pts, reb, ast, num(st.get('steals')),
-                         num(st.get('blocks')), num(st.get('turnovers')), num(st.get('threePointersMade'))])
-        if t and rows: out[t] = rows
+    for x in resp or []:
+        t = ab((x.get('team') or {}).get('code'))
+        if t not in TEAMS: continue
+        m = mins(x.get('min'))
+        pts, reb, ast = num(x.get('points')), num(x.get('totReb')), num(x.get('assists'))
+        if m == 0 and pts == 0 and reb == 0 and ast == 0: continue
+        pl = x.get('player') or {}
+        name = f"{pl.get('firstname') or ''} {pl.get('lastname') or ''}".strip() or '?'
+        out.setdefault(t, []).append([name, slug(name), pos(x.get('pos')), max(m, 1), pts, reb, ast, num(x.get('steals')),
+                                      num(x.get('blocks')), num(x.get('turnovers')), num(x.get('tpm'))])
     return out
 
 
-def odds_wp(od):
-    res = {}
-    for g in (od or {}).get('games') or []:
-        try:
-            for mk in g.get('markets') or []:
-                if str(mk.get('name')).lower() not in ('2way', 'moneyline'): continue
-                hs, as_ = [], []
-                for bk in mk.get('books') or []:
-                    oc = {o.get('type'): float(o.get('odds')) for o in bk.get('outcomes') or [] if o.get('odds')}
-                    if oc.get('home', 0) > 1 and oc.get('away', 0) > 1:
-                        hs.append(1 / oc['home']); as_.append(1 / oc['away'])
-                if hs:
-                    h, a = sum(hs) / len(hs), sum(as_) / len(as_)
-                    res[str(g.get('gameId'))] = (round(100 * h / (h + a), 1), round(100 * a / (h + a), 1))
-                    break
-        except Exception:
-            pass
-    return res
+LIVE_TXT = {'Q1': '1er QT', 'Q2': '2e QT', 'Q3': '3e QT', 'Q4': '4e QT'}
 
 
 def main():
     now = dt.datetime.now(UTC)
+    if not KEY:
+        print('Clé APISPORTS_KEY absente : ajoute-la dans Settings > Secrets and variables > Actions.')
+        return
     cache = load(CACHE, {})
     old = load(os.path.join(DATA, 'league.json'), {})
-
-    # calendrier de la saison (relu au plus une fois par heure)
     sc = cache.get('_sched') or {}
-    if not sc.get('games') or (now - P(sc.get('at', '2000-01-01T00:00:00Z'))).total_seconds() > SCHED_EVERY:
-        sj = get(f'{NBA}/staticData/scheduleLeagueV2.json', timeout=90)
-        games = []
-        for day in ((sj or {}).get('leagueSchedule') or {}).get('gameDates') or []:
-            for g in day.get('games') or []:
-                gid_ = str(g.get('gameId') or '')
-                if not gid_[:3] in ('002', '004', '005', '006'): continue
-                h, a = ab((g.get('homeTeam') or {}).get('teamTricode')), ab((g.get('awayTeam') or {}).get('teamTricode'))
-                if h not in TEAMS or a not in TEAMS or not g.get('gameDateTimeUTC'): continue
-                games.append([gid_, iso(P(g['gameDateTimeUTC'])), h, a, int(g.get('gameStatus') or 1),
-                              num((g.get('homeTeam') or {}).get('score')), num((g.get('awayTeam') or {}).get('score')),
-                              g.get('gameStatusText') or ''])
-        if games:
-            sc = {'at': iso(now), 'games': games}
-            cache['_sched'] = sc
-            print(f'Calendrier NBA relu : {len(games)} matchs')
-        elif not sc.get('games'):
-            print('Calendrier NBA indisponible : rien n\'est modifié.')
-            return
-    G = {g[0]: {'eid': g[0], 't': P(g[1]), 'h': g[2], 'a': g[3], 'stat': g[4], 'hs': g[5], 'as': g[6], 'txt': g[7]} for g in sc['games']}
+    games = sc.get('games') or []
 
-    # scores du jour en direct
-    tb = get(f'{NBA}/liveData/scoreboard/todaysScoreboard_00.json')
-    for g in ((tb or {}).get('scoreboard') or {}).get('games') or []:
-        e = G.get(str(g.get('gameId')))
-        if not e: continue
-        e.update({'stat': int(g.get('gameStatus') or e['stat']), 'hs': num((g.get('homeTeam') or {}).get('score')),
-                  'as': num((g.get('awayTeam') or {}).get('score')), 'txt': g.get('gameStatusText') or e['txt']})
+    def in_window():
+        for g in games:
+            t = P(g[1])
+            if g[4] != 3 and t - dt.timedelta(minutes=20) <= now <= t + dt.timedelta(hours=4): return True
+        return False
+
+    age = (now - P(sc.get('at', '2000-01-01T00:00:00Z'))).total_seconds()
+    # le calendrier complet (1 requête) : toutes les 3 h, ou à chaque passage pendant les matchs
+    if not games or age > 3 * 3600 or (in_window() and age > 600):
+        season = season_of(now)
+        resp = api(f'/games?season={season}&league=standard')
+        if resp is not None:
+            ng = []
+            for g in resp:
+                tm = g.get('teams') or {}
+                h, a = ab((tm.get('home') or {}).get('code')), ab((tm.get('visitors') or {}).get('code'))
+                if h not in TEAMS or a not in TEAMS: continue
+                start = ((g.get('date') or {}).get('start'))
+                if not start: continue
+                st = g.get('status') or {}
+                scs = g.get('scores') or {}
+                per = (g.get('periods') or {}).get('current') or 0
+                txt = ('Mi-temps' if st.get('halftime') else
+                       f"{LIVE_TXT.get(f'Q{per}', f'Prolongation {per - 4}' if per > 4 else '')}{' · ' + st['clock'] if st.get('clock') else ''}")
+                ng.append([str(g.get('id')), iso(P(start.replace('.000Z', 'Z'))), h, a, int(st.get('short') or 1),
+                           num((scs.get('home') or {}).get('points')), num((scs.get('visitors') or {}).get('points')),
+                           txt.strip(' ·'), int(g.get('stage') or 2)])
+            if ng:
+                games = ng
+                sc = {'at': iso(now), 'games': games, 'season': season}
+                cache['_sched'] = sc
+                print(f'Calendrier API-NBA : {len(games)} matchs (saison {season})')
+    if not games:
+        print('Calendrier indisponible : rien n\'est modifié.')
+        return
+
     lo, hi = now - dt.timedelta(days=DAYS_BACK), now + dt.timedelta(days=DAYS_AHEAD)
-    events = sorted([e for e in G.values() if lo <= e['t'] <= hi], key=lambda e: e['t'])
-    print(f'{len(events)} matchs dans la fenêtre')
+    G = [{'eid': g[0], 't': P(g[1]), 'h': g[2], 'a': g[3], 'stat': g[4], 'hs': g[5], 'as': g[6], 'txt': g[7],
+          'stage': g[8] if len(g) > 8 else 2} for g in games]
+    events = sorted([e for e in G if lo <= e['t'] <= hi], key=lambda e: e['t'])
 
-    # box scores : matchs terminés (une fois) et matchs en cours
+    # box scores des matchs terminés : du plus récent au plus ancien, en gardant une réserve de quota
+    todo = [e for e in sorted(events, key=lambda e: e['t'], reverse=True)
+            if e['stat'] == 3 and not (e['eid'] in cache and cache[e['eid']].get('box'))]
+    reserve = 25
     fetched = 0
-    for e in events:
-        if 'PPD' in e['txt'].upper(): continue
-        done, live = e['stat'] == 3, e['stat'] == 2
-        if done and e['eid'] in cache and cache[e['eid']].get('box'): continue
-        if not done and not live: continue
-        bx = get(f'{NBA}/liveData/boxscore/boxscore_{e["eid"]}.json')
+    for e in todo:
+        if QUOTA['left'] is not None and QUOTA['left'] <= reserve: break
+        if fetched >= 30: break
+        resp = api(f'/players/statistics?game={e["eid"]}')
         fetched += 1
-        time.sleep(0.2)
-        if not bx: continue
-        box = nba_box(bx)
-        if done and box:
+        if resp is None: continue
+        box = box_rows(resp)
+        if box:
             cache[e['eid']] = {'t': iso(e['t']), 'h': e['h'], 'a': e['a'], 'hs': e['hs'], 'as': e['as'], 'box': box}
-    print(f'{fetched} box scores lus')
+        time.sleep(6.5)  # 10 requêtes par minute au maximum en formule gratuite
+    print(f'{fetched} box scores lus, {len(todo) - fetched} encore à récupérer, quota restant : {QUOTA["left"]}')
 
-    # cotes du jour -> probabilités implicites
-    wpc = odds_wp(get(f'{NBA}/liveData/odds/odds_todaysGames.json'))
     sched = []
     for e in events:
-        if e['stat'] == 3 or 'PPD' in e['txt'].upper(): continue
+        if e['stat'] == 3: continue
         x = {'id': gid(e['t'], e['h'], e['a']), 't': iso(e['t']), 'h': e['h'], 'a': e['a'], 'st': 'in' if e['stat'] == 2 else 'pre'}
         if e['stat'] == 2:
-            x['live'] = {'hs': e['hs'], 'as': e['as'], 'txt': fr_status(e['txt'])}
-        if e['eid'] in wpc:
-            x['wp'] = {e['h']: wpc[e['eid']][0], e['a']: wpc[e['eid']][1]}
-        else:
-            prev = next((g for g in old.get('schedule', []) if g.get('id') == x['id'] and g.get('wp')), None)
-            if prev: x['wp'] = prev['wp']
+            x['live'] = {'hs': e['hs'], 'as': e['as'], 'txt': e['txt'] or 'En cours'}
+        prev = next((g for g in old.get('schedule', []) if g.get('id') == x['id']), None)
+        if prev:
+            for k in ('wp', 'inj', 'note'):
+                if prev.get(k): x[k] = prev[k]
         sched.append(x)
 
-    # infirmerie (ESPN, si disponible)
-    ij = get(f'{BASE}/injuries', tries=1)
-    if ij:
-        inj = {}
-        full = {f'{v[0]} {v[1]}'.lower(): k for k, v in TEAMS.items()}
-        full.update({'la clippers': 'LAC', 'los angeles clippers': 'LAC', 'philadelphia 76ers': 'PHI', 'new orleans pelicans': 'NOP'})
-        for tm in ij.get('injuries') or []:
-            k = full.get((tm.get('displayName') or '').lower()) or ab((tm.get('team') or {}).get('abbreviation'))
-            if k not in TEAMS: continue
-            lst = []
-            for it in tm.get('injuries') or []:
-                nm = (it.get('athlete') or {}).get('displayName')
-                if not nm: continue
-                typ = ((it.get('details') or {}).get('type') or '').strip()
-                lst.append({'n': nm, 'r': BODY.get(typ.lower(), typ), 's': STATUS.get((it.get('status') or '').lower(), it.get('status') or '')})
-            inj[k] = lst
-        for x in sched:
-            if P(x['t']) - now < dt.timedelta(hours=48):
-                x['inj'] = {x['h']: inj.get(x['h'], []), x['a']: inj.get(x['a'], [])}
-    else:
-        for x in sched:
-            prev = next((g for g in old.get('schedule', []) if g.get('id') == x['id'] and g.get('inj')), None)
-            if prev: x['inj'] = prev['inj']
-
-    # classement recalculé sur tous les matchs de saison régulière terminés
+    # classement recalculé sur les matchs de saison régulière terminés
     teams = {k: {'v': v[0], 'n': v[1], 'c1': v[2], 'c2': v[3], 'c': v[4], 'dv': v[5], 'w': 0, 'l': 0} for k, v in TEAMS.items()}
-    for e in G.values():
-        if e['stat'] != 3 or not e['eid'].startswith('002') or e['hs'] == e['as']: continue
+    for e in G:
+        if e['stat'] != 3 or e['stage'] != 2 or e['hs'] == e['as']: continue
         w, l = (e['h'], e['a']) if e['hs'] > e['as'] else (e['a'], e['h'])
         teams[w]['w'] += 1; teams[l]['l'] += 1
     wp_ = lambda k: teams[k]['w'] / max(1, teams[k]['w'] + teams[k]['l'])
@@ -332,26 +295,37 @@ def main():
         for i, k in enumerate(sorted([k for k in teams if teams[k]['dv'] == d], key=lambda k: (-wp_(k), -teams[k]['w']))):
             teams[k]['dr'] = i + 1
 
-    # nettoyage du cache, résultats et fiches joueurs
+    # résultats et fiches joueurs
     limit = now - dt.timedelta(days=KEEP_DAYS)
     cache = {k: v for k, v in cache.items() if k == '_sched' or P(v['t']) >= limit}
-    games = sorted([v for k, v in cache.items() if k != '_sched'], key=lambda g: g['t'], reverse=True)
-    results = [{'t': g['t'], 'h': g['h'], 'a': g['a'], 'hs': g['hs'], 'as': g['as'], 'id': gid(P(g['t']), g['h'], g['a'])} for g in games]
-    prevpos = {p.get('s'): p.get('p') for p in load(os.path.join(DATA, 'players.json'), []) if isinstance(p, dict)}
+    boxed = {k: v for k, v in cache.items() if k != '_sched'}
+    results = []
+    for e in sorted(G, key=lambda e: e['t'], reverse=True):
+        if e['stat'] == 3 and e['t'] >= limit:
+            results.append({'t': iso(e['t']), 'h': e['h'], 'a': e['a'], 'hs': e['hs'], 'as': e['as'], 'id': gid(e['t'], e['h'], e['a'])})
+    prevp = {p.get('s'): p for p in load(os.path.join(DATA, 'players.json'), []) if isinstance(p, dict)}
     players = {}
-    for g in games:
+    for g in sorted(boxed.values(), key=lambda g: g['t'], reverse=True):
         for side, rows in g['box'].items():
             opp = g['a'] if side == g['h'] else g['h']
             home = 1 if side == g['h'] else 0
             us, them = (g['hs'], g['as']) if home else (g['as'], g['hs'])
             for r in rows:
                 name, s_, ps, m, pts, reb, ast, stl, blk, tov, fg3 = r
-                p = players.setdefault(s_, {'s': s_, 'n': name, 't': side, 'p': ps or prevpos.get(s_) or '', 'g': []})
+                p = players.setdefault(s_, {'s': s_, 'n': name, 't': side, 'p': ps or (prevp.get(s_) or {}).get('p') or '', 'g': []})
                 if len(p['g']) < 15:
                     p['g'].append([g['t'], side, opp, home, m, pts, reb, ast, stl, blk, tov, fg3, 1 if us > them else 0, f'{us}-{them}'])
                 if not p['p'] and ps: p['p'] = ps
+    # tant que l'historique n'est pas complet, on complète avec les anciennes fiches
+    first = min((night(P(g['t'])) for g in boxed.values()), default=None)
+    for s_, p in prevp.items():
+        olds = [x for x in p.get('g', []) if not first or night(P(x[0])) < first]
+        if not olds: continue
+        q = players.setdefault(s_, {'s': s_, 'n': p['n'], 't': p.get('t'), 'p': p.get('p', ''), 'g': []})
+        have = {x[0][:13] for x in q['g']}
+        q['g'] = sorted(q['g'] + [x for x in olds if x[0][:13] not in have], key=lambda x: x[0], reverse=True)[:15]
 
-    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'NBA.com'}
+    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'API-NBA'}
     body = json.dumps(league, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     oldbody = json.dumps({k: v for k, v in old.items() if k != 'updated'}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     rows = [json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in sorted(players.values(), key=lambda p: p['n'])]
@@ -362,6 +336,7 @@ def main():
         oldp = ''
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
     with open(CACHE, 'w') as f: json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
+    print(f'Requêtes utilisées : {QUOTA["used"]}')
     if body == oldbody and pbody == oldp:
         print('Rien de neuf.')
         return
