@@ -233,12 +233,12 @@ const K=['min','pts','reb','ast','fg3','stl','blk','tov'];
 const AR='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 let T={},R=[],S=[],PL=[],PS={},TR={},BOX={},RID={},SID={};
 const ui={ck:'pts',line:null,sk:'pts',sd:-1,team:'',pos:'',q:'',lim:50,lk:'pts',lm:3,lms:10,per:'l6'};
-const BUILD='2026-12-31b';
+const BUILD='2026-12-31c';
 let COV=null;
 const ZS={gp:0,min:0,pts:0,reb:0,ast:0,fg3:0,stl:0,blk:0,tov:0,pra:0};
 const st=(p,per=ui.per)=>per==='sa'?(p.sa||ZS):p.a;
 const perSeg=act=>`<div class="seg" role="group" aria-label="Période"><button data-act="${act}" data-k="l6" aria-pressed="${ui.per==='l6'}">6 derniers matchs</button><button data-act="${act}" data-k="sa" aria-pressed="${ui.per==='sa'}">Saison</button></div>`;
-const covNote=()=>!COV?'':!COV.season?`<p class="note">Moyennes de saison en construction : elles reposent pour l'instant sur ${COV.done} matchs récents. Le robot récupère le reste de la saison chaque nuit à partir de 1 h, heure de Paris.</p>`:COV.done<COV.total?`<p class="note">Moyennes de saison calculées sur ${COV.done} matchs de saison régulière sur ${COV.total} joués : le robot ajoute les autres chaque nuit.</p>`:'';
+const covNote=()=>!COV?'':COV.src==='bref'?`<p class="note">Moyennes de saison régulière complètes, d'après Basketball-Reference, actualisées toutes les 6 heures.</p>`:!COV.season?`<p class="note">Moyennes de saison en construction : elles reposent pour l'instant sur ${COV.done} matchs récents. Le robot récupère le reste de la saison chaque nuit à partir de 1 h, heure de Paris.</p>`:COV.done<COV.total?`<p class="note">Moyennes de saison calculées sur ${COV.done} matchs de saison régulière sur ${COV.total} joués : le robot ajoute les autres chaque nuit.</p>`:'';
 
 const G=a=>({d:a[0],tm:a[1],opp:a[2],h:a[3],min:a[4],pts:a[5],reb:a[6],ast:a[7],stl:a[8],blk:a[9],tov:a[10],fg3:a[11],w:a[12],sc:a[13]});
 const val=(g,k)=>k==='pra'?g.pts+g.reb+g.ast:g[k];
@@ -398,7 +398,7 @@ function vTeams(){
   ['E','O'].map((c,i)=>`<section class="sec ${i?'alt':''}"><div class="w"><div class="sh"><h2>Conférence ${c==='E'?'Est':'Ouest'}</h2></div>${DV[c].map(d=>`<div class="dv"><h3>Division ${d}</h3><div class="grid">${Object.keys(T).filter(ab=>T[ab].dv===d).sort((a,b)=>T[a].dr-T[b].dr).map(ab=>`<a class="tt" href="#equipe-${ab.toLowerCase()}">${mono(ab,52)}<div><b>${esc(tf(ab))}</b><small>${T[ab].cr}e de la conférence</small><div style="margin-top:6px">${fm(ab)}</div></div><strong>${rec(ab)}<small class="mut">bilan</small></strong></a>`).join('')}</div></div>`).join('')}</div></section>`).join('');
 }
 function rosterTable(ab){
-  const L=PL.filter(p=>p.t===ab).sort((a,b)=>st(b).pts-st(a).pts);
+  const L=PL.filter(p=>p.t===ab&&(ui.per!=='sa'||p.sa)).sort((a,b)=>st(b).pts-st(a).pts);
   if(!L.length)return '<p class="empty">Pas encore de fiche joueur pour cette équipe.</p>';
   const cols=['gp','min','pts','reb','ast','fg3','stl','blk','pra'];
   return `<div class="tw"><div class="scroll"><table><thead><tr><th class="l name">Joueur</th>${cols.map(k=>`<th>${k==='gp'?'MJ':SA[k]}</th>`).join('')}</tr></thead><tbody>${L.map(p=>`<tr><td class="l name"><a class="pn" href="${pLink(p)}">${esc(p.n)} <small>${esc(p.p)}</small></a></td>${cols.map(k=>`<td class="${k==='pts'?'b':''}">${k==='gp'?st(p).gp:f1(st(p)[k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>${ui.per==='sa'?covNote():''}`;
@@ -430,7 +430,7 @@ function vPlayers(){
 }
 function renderPT(){
   const el=document.getElementById('ptab');if(!el)return;
-  const q=norm(ui.q);let L=PL.filter(p=>(!q||norm(p.n).includes(q))&&(!ui.team||p.t===ui.team)&&(!ui.pos||p.p.includes(ui.pos)));
+  const q=norm(ui.q);let L=PL.filter(p=>(ui.per!=='sa'||p.sa)&&(!q||norm(p.n).includes(q))&&(!ui.team||p.t===ui.team)&&(!ui.pos||p.p.includes(ui.pos)));
   const k=ui.sk;L.sort((a,b)=>k==='n'?a.n.localeCompare(b.n,'fr')*-ui.sd:(st(b)[k]-st(a)[k])*-ui.sd||st(b).gp-st(a).gp);
   const cols=[['gp','MJ'],['min','MIN'],['pts','PTS'],['reb','REB'],['ast','PD'],['fg3','3PTS'],['stl','INT'],['blk','CTR'],['pra','PRA']];
   const hd=(c,lb,cl='')=>`<th class="${cl}"><button data-act="sort" data-k="${c}" ${ui.sk===c?`aria-sort="${ui.sd<0?'descending':'ascending'}"`:''}>${lb}${ui.sk===c?(ui.sd<0?' ↓':' ↑'):''}</button></th>`;

@@ -7,7 +7,7 @@ formule gratuite donne 100 requêtes par jour : le robot tient un compteur,
 garde une réserve pour les soirs de match et remplit l'historique petit à
 petit. Écrit data/league.json et data/players.json au format lu par index.html.
 """
-import json, os, re, sys, time, unicodedata, urllib.request, urllib.error
+import html as H, json, os, re, sys, time, unicodedata, urllib.request, urllib.error
 import datetime as dt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,6 +55,59 @@ def slug(n):
     n = unicodedata.normalize('NFD', n)
     n = ''.join(c for c in n if unicodedata.category(c) != 'Mn').lower()
     return re.sub(r'\s+', '-', re.sub(r'[^a-z ]', '', n).strip())
+
+
+BREF_URL = 'https://www.basketball-reference.com/leagues/NBA_{y}_per_game.html'
+BREF_EVERY = 6 * 3600  # une seule page, lue au plus toutes les 6 heures
+BREF_AB = {'BRK': 'BKN', 'PHO': 'PHX', 'CHO': 'CHA'}
+
+
+def nk(n):
+    n = unicodedata.normalize('NFKD', n or '')
+    n = ''.join(c for c in n if not unicodedata.combining(c)).lower().replace("'", '').replace('.', '')
+    return ' '.join(w for w in re.sub(r'[^a-z]+', ' ', n).split() if w not in ('jr', 'sr', 'ii', 'iii', 'iv'))
+
+
+def bref(now, cache):
+    """Moyennes de saison régulière de tous les joueurs, depuis Basketball-Reference (une page)."""
+    y = now.year + 1 if now.month >= 9 else now.year
+    b = cache.get('_bref') or {}
+    fresh = b.get('y') == y and b.get('rows') and (now - P(b['at'])).total_seconds() < BREF_EVERY
+    if fresh: return b
+    req = urllib.request.Request(BREF_URL.format(y=y), headers={'User-Agent': HEADERS['User-Agent'], 'Accept': 'text/html'})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r: page = r.read().decode('utf-8', 'replace')
+    except Exception as e:
+        print(f'  ! Basketball-Reference : {getattr(e, "code", "") or e}', file=sys.stderr)
+        return b if b.get('y') == y and b.get('rows') else None
+    m = re.search(r'<table[^>]*id="per_game_stats".*?</table>', page, re.S)
+    if not m:
+        print('  ! Basketball-Reference : tableau introuvable', file=sys.stderr)
+        return b if b.get('y') == y and b.get('rows') else None
+    rows = {}
+    for tr in re.findall(r'<tr[^>]*>(.*?)</tr>', m.group(0), re.S):
+        c = {k: H.unescape(re.sub(r'<[^>]+>', '', v)).strip() for k, v in re.findall(r'<t[dh][^>]*data-stat="([^"]+)"[^>]*>(.*?)</t[dh]>', tr, re.S)}
+        name = c.get('name_display') or c.get('player') or ''
+        gp = c.get('games') or c.get('g') or ''
+        if not name or name in ('Player', 'League Average') or not gp.isdigit(): continue
+        team = c.get('team_name_abbr') or c.get('team_id') or ''
+        team = BREF_AB.get(team, team)
+        k = nk(name)
+        if k in rows:  # joueur transféré : la 1re ligne est le total, les suivantes ses équipes
+            rows[k][10] = team
+            continue
+        def f(x):
+            try: return round(float(c.get(x) or 0), 1)
+            except ValueError: return 0.0
+        rows[k] = [int(gp), f('mp_per_g'), f('pts_per_g'), f('trb_per_g'), f('ast_per_g'), f('stl_per_g'),
+                   f('blk_per_g'), f('tov_per_g'), f('fg3_per_g'), name, team]
+    if len(rows) < 100:
+        print(f'  ! Basketball-Reference : seulement {len(rows)} joueurs lus', file=sys.stderr)
+        return b if b.get('y') == y and b.get('rows') else None
+    b = {'y': y, 'at': iso(now), 'rows': rows}
+    cache['_bref'] = b
+    print(f'Basketball-Reference : moyennes de saison de {len(rows)} joueurs lues.')
+    return b
 
 
 def pos(p):
@@ -374,8 +427,27 @@ def main():
             players[s_]['sa'] = dict(zip(('gp', 'min', 'pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'fg3'),
                                          [n] + [round(v / n, 1) for v in t_[1:]]))
     reg_done = sum(1 for e in reg if (cache.get(e) or {}).get('box'))
-    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'Highlightly',
-              'cov': {'done': reg_done, 'total': len(reg), 'season': (sl or {}).get('done', False)}}
+    cov = {'done': reg_done, 'total': len(reg), 'season': (sl or {}).get('done', False)}
+    b = bref(now, cache)
+    if b:
+        rows = b['rows']
+        last = {}
+        for k, r in rows.items(): last.setdefault((k.split()[-1], r[10]), []).append(k)
+        hit, miss = 0, []
+        for p in players.values():
+            k = nk(p['n'])
+            if k not in rows:
+                c_ = last.get((k.split()[-1] if k else '', p['t'])) or []
+                k = c_[0] if len(c_) == 1 else None
+            if k:
+                p['sa'] = dict(zip(('gp', 'min', 'pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'fg3'), rows[k][:9]))
+                hit += 1
+            else:
+                p.pop('sa', None)
+                miss.append(p['n'])
+        print(f'Moyennes de saison : {hit} joueurs reliés, {len(miss)} sans correspondance' + (f' ({", ".join(miss[:12])})' if miss else ''))
+        cov = {'src': 'bref', 'at': b['at']}
+    league = {'teams': teams, 'schedule': sched, 'results': results, 'source': 'Highlightly', 'cov': cov}
     body = json.dumps(league, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     oldbody = json.dumps({k: v for k, v in old.items() if k != 'updated'}, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
     rows = [json.dumps(p, ensure_ascii=False, separators=(',', ':')) for p in sorted(players.values(), key=lambda p: p['n'])]
