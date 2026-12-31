@@ -55,12 +55,25 @@ def ab(x):
     return ESPN_AB.get(x, x)
 
 
-def get(url, tries=3):
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+           "Accept": "application/json, text/plain, */*", "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
+           "Accept-Encoding": "gzip, deflate", "Cache-Control": "no-cache", "Pragma": "no-cache"}
+
+
+def get(url, tries=3, timeout=40):
+    import gzip, zlib
+    h = dict(HEADERS)
+    if 'nba.com' in url:
+        h.update({"Origin": "https://www.nba.com", "Referer": "https://www.nba.com/"})
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (parquet-bot)", "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=25) as r:
-                return json.loads(r.read().decode('utf-8'))
+            req = urllib.request.Request(url, headers=h)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                enc = (r.headers.get('Content-Encoding') or '').lower()
+                if enc == 'gzip' or raw[:2] == b'\x1f\x8b': raw = gzip.decompress(raw)
+                elif enc == 'deflate': raw = zlib.decompress(raw)
+                return json.loads(raw.decode('utf-8'))
         except Exception as e:
             print(f'  ! {url} ({e}), essai {i + 1}/{tries}', file=sys.stderr)
             time.sleep(2 + 3 * i)
@@ -219,7 +232,7 @@ def main():
     # calendrier de la saison (relu au plus une fois par heure)
     sc = cache.get('_sched') or {}
     if not sc.get('games') or (now - P(sc.get('at', '2000-01-01T00:00:00Z'))).total_seconds() > SCHED_EVERY:
-        sj = get(f'{NBA}/staticData/scheduleLeagueV2.json')
+        sj = get(f'{NBA}/staticData/scheduleLeagueV2.json', timeout=90)
         games = []
         for day in ((sj or {}).get('leagueSchedule') or {}).get('gameDates') or []:
             for g in day.get('games') or []:
