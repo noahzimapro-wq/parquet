@@ -295,7 +295,8 @@ const HCA=2.5,SD=12,SDT=17;
 const isOut=i=>/^Absent|^Suspendu/.test(i.st);
 function injImpact(ab){
   const gp=TS[ab]?.all.n||0,out=[];let s=0;
-  for(const i of (INJ[ab]||[]).filter(isOut)){const p=PS[i.s];if(!p||!p.sa||p.sa.min<15)continue;const share=gp?Math.min(1,p.sa.gp/gp):1,v=Math.min(8,.35*p.sa.pts*share);if(v>=.3){s+=v;out.push({p,v})}}
+  const tgp=T[ab]?T[ab].w+T[ab].l:gp;
+  for(const i of (INJ[ab]||[]).filter(isOut)){const p=PS[i.s],sa=p?.sa||(i.sa?{gp:i.sa[0],min:i.sa[1],pts:i.sa[2]}:null);if(!sa||sa.min<15)continue;const share=tgp?Math.min(1,sa.gp/tgp):1,v=Math.min(8,.35*sa.pts*share);if(v>=.3){s+=v;out.push({n:p?p.n:i.n,p,v})}}
   return {s,out:out.sort((a,b)=>b.v-a.v)};
 }
 function predict(g){
@@ -461,7 +462,7 @@ function pronoSec(g){
   const pr=predict(g),h=g.h,a=g.a;if(!pr)return '';
   const strip=sumStrip([{lb:`Victoire ${esc(tn(h))}`,v:pc(pr.p*100),sub:g.odds&&g.wp?`bookmakers ${pc(g.wp[h])}`:'modèle Parquet'},{lb:`Victoire ${esc(tn(a))}`,v:pc((1-pr.p)*100),sub:g.odds&&g.wp?`bookmakers ${pc(g.wp[a])}`:'modèle Parquet'},{lb:'Écart prévu',v:`${esc(h)} ${fpt(Math.round(pr.m*10)/10)}`,sub:g.odds?.sp?`ligne ${esc(h)} ${fpt(g.odds.sp.pt)}`:'points en faveur du domicile'},{lb:'Total prévu',v:f1(pr.tot),sub:g.odds?.tot?`ligne ${fpn(g.odds.tot.pt)}`:'points des deux équipes'}]);
   const adj=[];if(pr.rh===0)adj.push(`${esc(tn(h))} en back-to-back (−1,5 pt)`);if(pr.ra===0)adj.push(`${esc(tn(a))} en back-to-back (−1,5 pt)`);
-  for(const [ab,I] of [[h,pr.ih],[a,pr.ia]])if(I.out.length)adj.push(`absents ${esc(tn(ab))} : ${I.out.map(x=>`${esc(x.p.n)} (−${f1(x.v)})`).join(', ')}`);
+  for(const [ab,I] of [[h,pr.ih],[a,pr.ia]])if(I.out.length)adj.push(`absents ${esc(tn(ab))} : ${I.out.map(x=>`${esc(x.n)} (−${f1(x.v)})`).join(', ')}`);
   const B=bets(g,pr);
   const vt=B.length?tbl('<th class="l">Pari</th><th class="l">Sélection</th><th>Meilleure cote</th><th>Proba de la cote</th><th>Proba Parquet</th><th>Value</th>',
     B.map(x=>`<tr><td class="l mut">${x.k}</td><td class="l k">${esc(x.sel)}</td><td>${fod(x.c)}${x.b?` <small class="mut">${esc(x.b)}</small>`:''}</td><td>${pc(100/x.c)}</td><td>${pc(x.p*100)}</td><td class="${x.e>=VALUE_MIN?'hi':'lo'}">${x.e>0?'+':''}${Math.round(x.e*100)} %</td></tr>`).join('')):'<p class="note">Cotes pas encore disponibles pour ce match : seul le prono du modèle s\'affiche.</p>';

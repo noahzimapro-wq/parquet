@@ -557,6 +557,14 @@ def main():
                 miss.append(p['n'])
         print(f'Moyennes de saison : {hit} joueurs reliés, {len(miss)} sans correspondance' + (f' ({", ".join(miss[:12])})' if miss else ''))
         cov = {'src': 'bref', 'at': b['at']}
+        if inj:  # stats de saison des absents, même sans fiche sur le site
+            for tm_, lst in inj['teams'].items():
+                for i in lst:
+                    k = nk(i['n'])
+                    if k not in rows:
+                        c_ = last.get((k.split()[-1] if k else '', tm_)) or []
+                        k = c_[0] if len(c_) == 1 else None
+                    if k: i['sa'] = rows[k][:3]
     plist = sorted(players.values(), key=lambda p: p['n'])
     idx = {p['s']: i for i, p in enumerate(plist)}
     tg = {}
